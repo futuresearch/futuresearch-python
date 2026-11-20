@@ -164,7 +164,7 @@ async def futuresearch_forecast(
     Kalshi, Metaculus, ...), also ``market_creation_date`` and ``market_price``
     (with its as-of date).  Fetch these from the platform API and pass resolution
     criteria verbatim, including any fine print — don't paraphrase.  Self-contained
-    questions (e.g. "When will Anthropic IPO?") need none of these.  All columns
+    questions (e.g. "When will OpenAI IPO?") need none of these.  All columns
     are used in the forecast.
 
     The optional ``context`` parameter provides batch-level instructions that apply

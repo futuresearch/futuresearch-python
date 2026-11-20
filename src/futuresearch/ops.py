@@ -1254,7 +1254,7 @@ async def forecast(
     Kalshi, Metaculus, ...), also ``market_creation_date`` and ``market_price``
     (with its as-of date).  Pass resolution criteria verbatim from the platform,
     including any fine print — don't paraphrase.  Self-contained questions (e.g.
-    "When will Anthropic IPO?") need none of these.  All columns are used in the
+    "When will OpenAI IPO?") need none of these.  All columns are used in the
     forecast.
 
     Args:
