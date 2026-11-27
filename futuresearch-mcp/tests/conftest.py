@@ -77,8 +77,15 @@ async def fake_redis(_redis_server) -> AsyncGenerator[aioredis.Redis, None]:
 
 
 def make_test_context(client, mcp_server_url: str = ""):
-    """Create a mock MCP Context with a SessionContext for testing."""
+    """Create a mock MCP Context with a SessionContext for testing.
+
+    No client params, as in stateless HTTP mode. The tools copy the MCP client's name and
+    version into request headers, and a real HTTP client rejects the MagicMock a bare mock
+    would hand it there. A test about client identity sets `ctx.session.client_params`
+    itself.
+    """
     ctx = MagicMock()
+    ctx.session.client_params = None
     ctx.request_context.lifespan_context = SessionContext(
         client_factory=lambda: client, mcp_server_url=mcp_server_url
     )
