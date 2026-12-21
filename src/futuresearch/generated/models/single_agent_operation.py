@@ -34,7 +34,8 @@ class SingleAgentOperation:
             form of a list of JSON objects
         task (str): Instructions for the AI agent
         session_id (None | Unset | UUID): Session ID. If not provided, a new session is auto-created for this task.
-        webhook_url (None | str | Unset): Optional URL to receive a POST callback when the task completes or fails.
+        webhook_url (None | str | Unset): Not supported: task webhooks are disabled and any value is rejected. Poll GET
+            /tasks/{task_id}/status instead.
         response_schema (None | SingleAgentOperationResponseSchemaType0 | Unset): JSON Schema for the response format.
             If not provided, use default answer schema.
         llm (LLMEnumPublic | None | Unset): LLM to use for the agent. Required when effort_level is not set.

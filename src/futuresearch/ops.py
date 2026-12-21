@@ -762,11 +762,8 @@ async def agent_map_async(
     engine's host allow-list. Put any credential in the URL (short-lived,
     task-scoped): request parameters are stored with the task.
 
-    ``webhook_url``: the engine POSTs ``{"event": "task.ended", "task_id",
-    "status", "session_id", ...}`` to it once, when the task reaches a terminal
-    status (completed, failed or revoked). Delivery is retried a few times and
-    then dropped, and the request is unsigned, so treat it as a hint to check
-    the task's status, not as the status itself.
+    ``webhook_url``: not supported. Task webhooks are disabled and the engine
+    rejects any value; poll the task's status instead.
     """
     submitted = await _submit_agent_map(
         task=task,

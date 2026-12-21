@@ -39,7 +39,8 @@ class ForecastOperation:
             / $100' or 'launch before 2027 / 2026' (requires thresholds_field). Requires output_field when 'numeric' or
             'date'.
         session_id (None | Unset | UUID): Session ID. If not provided, a new session is auto-created for this task.
-        webhook_url (None | str | Unset): Optional URL to receive a POST callback when the task completes or fails.
+        webhook_url (None | str | Unset): Not supported: task webhooks are disabled and any value is rejected. Poll GET
+            /tasks/{task_id}/status instead.
         output_field (None | str | Unset): Name of the numeric quantity being forecast (e.g. 'price', 'count'). Required
             when forecast_type is 'numeric'. Output columns will be named {output_field}_p10 through {output_field}_p90.
         units (None | str | Unset): Units for the numeric forecast (e.g. 'USD per barrel', 'thousands'). Required when

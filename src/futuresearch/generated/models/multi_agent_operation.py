@@ -29,7 +29,8 @@ class MultiAgentOperation:
         task (str): Instructions for the multi-agent parallel research. Each row in the input will be processed by
             multiple agents exploring different research angles, then synthesized into a single result.
         session_id (None | Unset | UUID): Session ID. If not provided, a new session is auto-created for this task.
-        webhook_url (None | str | Unset): Optional URL to receive a POST callback when the task completes or fails.
+        webhook_url (None | str | Unset): Not supported: task webhooks are disabled and any value is rejected. Poll GET
+            /tasks/{task_id}/status instead.
         directions (list[str] | None | Unset): Up to 6 explicit research directions/angles. Each direction becomes a
             self-contained prompt for a research agent. If not provided, directions are auto-generated based on
             effort_level.

@@ -44,7 +44,8 @@ class MergeOperation:
         document_query_llm (LLMEnumPublic | None | Unset): LLM to use for the document query tool (QDLLM) that reads and
             extracts information from web pages. If not provided, defaults to the system default.
         session_id (None | Unset | UUID): Session ID. If not provided, a new session is auto-created for this task.
-        webhook_url (None | str | Unset): Optional URL to receive a POST callback when the task completes or fails.
+        webhook_url (None | str | Unset): Not supported: task webhooks are disabled and any value is rejected. Poll GET
+            /tasks/{task_id}/status instead.
     """
 
     left_input: list[MergeOperationLeftInputType1Item] | MergeOperationLeftInputType2 | UUID

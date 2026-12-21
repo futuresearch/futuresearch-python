@@ -28,7 +28,8 @@ class DedupeOperation:
             list of JSON objects
         equivalence_relation (str): Description of what makes two rows equivalent/duplicates
         session_id (None | Unset | UUID): Session ID. If not provided, a new session is auto-created for this task.
-        webhook_url (None | str | Unset): Optional URL to receive a POST callback when the task completes or fails.
+        webhook_url (None | str | Unset): Not supported: task webhooks are disabled and any value is rejected. Poll GET
+            /tasks/{task_id}/status instead.
         strategy (DedupeOperationStrategy | Unset): Strategy for handling duplicates: 'identify' (cluster only),
             'select' (pick best), 'combine' (synthesize combined row) Default: DedupeOperationStrategy.SELECT.
         strategy_prompt (None | str | Unset): Optional instructions guiding how selection or combining is performed

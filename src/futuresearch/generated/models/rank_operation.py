@@ -28,7 +28,8 @@ class RankOperation:
         task (str): Instructions for the AI to score each row
         sort_by (str): Field name from response_schema to sort results by
         session_id (None | Unset | UUID): Session ID. If not provided, a new session is auto-created for this task.
-        webhook_url (None | str | Unset): Optional URL to receive a POST callback when the task completes or fails.
+        webhook_url (None | str | Unset): Not supported: task webhooks are disabled and any value is rejected. Poll GET
+            /tasks/{task_id}/status instead.
         response_schema (None | RankOperationResponseSchemaType0 | Unset): JSON Schema for the response. Must include
             the field specified in sort_by.
         ascending (bool | Unset): Sort order: True for ascending, False for descending Default: True.

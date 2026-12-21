@@ -27,7 +27,8 @@ class ClassifyOperation:
         task (str): Instructions for classifying each row into a category
         categories (list[str]): List of allowed classification categories (minimum 2)
         session_id (None | Unset | UUID): Session ID. If not provided, a new session is auto-created for this task.
-        webhook_url (None | str | Unset): Optional URL to receive a POST callback when the task completes or fails.
+        webhook_url (None | str | Unset): Not supported: task webhooks are disabled and any value is rejected. Poll GET
+            /tasks/{task_id}/status instead.
         classification_field (str | Unset): Name of the output column for classification results Default:
             'classification'.
         include_reasoning (bool | Unset): Include reasoning in the output as its own column Default: False.
