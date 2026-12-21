@@ -26,9 +26,8 @@ resources:
 env:
   MCP_SERVER_URL: "https://mcp.futuresearch.ai"
   # Engine calls stay on the cluster network rather than round-tripping
-  # through the public hostname and the edge. NOTE: if networkPolicy.enabled
-  # is ever flipped on, its egress rules must allow the cohort namespace on
-  # 8000 — the current 443-only external rule does not cover this.
+  # through the public hostname and the edge. The egress NetworkPolicy
+  # allows this through networkPolicy.egress.inCluster: keep the two in step.
   FUTURESEARCH_API_URL: "http://cohort-engine.cohort.svc.cluster.local:8000/api/v0"
   # Rate limiter OFF (2026-08-03, launch day).
   #
@@ -82,18 +81,43 @@ secrets:
 # NetworkPolicy: restrict pod ingress/egress.
 # gatewayNamespace must match the namespace where gateway data-plane proxy
 # pods run — verify with: kubectl get pods -A | grep gateway
-#
-# redisCIDRs: Production uses Redis Sentinel (cross-namespace/external).
-# List every Sentinel + master IP here. Use "kubectl get endpoints" or
-# check REDIS_SENTINEL_ENDPOINTS to find the IPs, then narrow the CIDRs.
 networkPolicy:
+  # enabled: default-deny for the namespace + gateway ingress + the egress
+  # policy below. Not safe to turn on as is: gatewayNamespace has not been
+  # verified against where the gateway's proxy pods actually run.
   enabled: false
   gatewayNamespace: gke-managed-system
-  redisPort: 6379
-  redisSentinelPort: 26379
-  redisCIDRs:
-    - 10.0.0.0/8       # Pod network
-    - 34.118.224.0/20   # GKE service CIDR (covers ClusterIP 34.118.226.16)
+  # egress.enabled: ONLY the egress policy for the MCP pods (no default-deny,
+  # no ingress rules). UNTESTED DRAFT, default off: check every selector
+  # below against the live cluster and try it on staging first.
+  egress:
+    enabled: false
+    # In-cluster destinations, by namespace + pod labels + container ports.
+    inCluster:
+      # Engine API (FUTURESEARCH_API_URL)
+      - namespace: cohort
+        podLabels:
+          app.kubernetes.io/name: cohort
+          app.kubernetes.io/component: engine
+        ports: [8000]
+      # Redis master + Sentinel (REDIS_SENTINEL_ENDPOINTS)
+      - namespace: utils
+        podLabels:
+          app.kubernetes.io/name: valkey
+          app.kubernetes.io/instance: albert-valkey
+        ports: [6379, 26379]
+    # Ports for the public internet: the fetch guard's port allowlist.
+    internetPorts: [80, 443, 8080, 8443]
+    # Never reachable, whatever the port: private ranges, link-local (the
+    # metadata server), CGNAT, and the cluster's pod and service ranges.
+    internetExcept:
+      - 10.0.0.0/8        # RFC 1918; includes the pod and node ranges
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+      - 169.254.0.0/16    # link-local, metadata server
+      - 100.64.0.0/10
+      - 127.0.0.0/8
+      - 34.118.224.0/20   # GKE Service range
 
 tolerations:
   - key: "hyperdiskonly"

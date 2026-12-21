@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import socket
+from functools import lru_cache
 from io import StringIO
 from pathlib import Path
 from urllib.parse import urlparse
@@ -19,28 +20,112 @@ from futuresearch_mcp.config import settings
 logger = logging.getLogger(__name__)
 
 # ── SSRF protection ────────────────────────────────────────────
+#
+# Every server-side fetch of a caller-supplied URL must go through
+# ``fetch_url_guarded`` (or at least ``_SSRFSafeTransport``). The transport
+# is the enforcement point: it resolves the hostname once, refuses the
+# request unless every resolved address is acceptable, and connects to the
+# vetted address itself, so there is no second resolution to rebind.
 
+
+class BlockedDestinationError(ValueError):
+    """A fetch destination was refused by the SSRF guard."""
+
+
+# Named explicitly so the result does not depend on the Python version's
+# ``ipaddress`` tables; ``_is_blocked_ip`` also refuses anything that is not
+# globally routable.
 _BLOCKED_NETWORKS = [
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.168.0.0/16"),
-    ipaddress.ip_network("127.0.0.0/8"),
-    ipaddress.ip_network("169.254.0.0/16"),
-    ipaddress.ip_network("0.0.0.0/8"),
-    ipaddress.ip_network("::1/128"),
-    ipaddress.ip_network("fc00::/7"),
-    ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network(net)
+    for net in (
+        "0.0.0.0/8",  # "this network" / unspecified
+        "10.0.0.0/8",  # RFC 1918
+        "100.64.0.0/10",  # CGNAT (RFC 6598)
+        "127.0.0.0/8",  # loopback
+        "169.254.0.0/16",  # link-local, incl. cloud metadata 169.254.169.254
+        "172.16.0.0/12",  # RFC 1918
+        "192.168.0.0/16",  # RFC 1918
+        "224.0.0.0/4",  # multicast
+        "240.0.0.0/4",  # reserved, incl. broadcast
+        # Looks public but is the range GKE assigns to in-cluster Services.
+        # Kept here as well as in the setting's default, so an operator who
+        # overrides FETCH_BLOCKED_CIDRS cannot drop it by accident.
+        "34.118.224.0/20",
+        "::/128",  # unspecified
+        "::1/128",  # loopback
+        "64:ff9b::/96",  # NAT64: embeds an IPv4 address
+        "2001::/32",  # Teredo: embeds an IPv4 address
+        "2002::/16",  # 6to4: embeds an IPv4 address
+        "fc00::/7",  # unique-local
+        "fe80::/10",  # link-local
+        "ff00::/8",  # multicast
+    )
 ]
 
-_BLOCKED_HOSTNAMES = frozenset(
-    {
-        "metadata.google.internal",
-        "metadata.google.internal.",
-    }
+_BLOCKED_HOSTNAMES = frozenset({"localhost", "metadata.google.internal"})
+
+# Names that only mean something on a private network or inside a cluster.
+_BLOCKED_HOSTNAME_SUFFIXES = (
+    ".local",
+    ".localhost",
+    ".internal",
+    ".cluster.local",
+    ".svc",
 )
+
+_HOSTNAME_RE = re.compile(r"[a-z0-9._-]+")
+# A final label that is a number ("2130706433", "0x7f.1", "127.1") makes the
+# name an IPv4 address in a non-canonical spelling, which resolvers accept.
+_NUMERIC_LABEL_RE = re.compile(r"[0-9]+|0x[0-9a-f]*")
 
 # Restrict outbound fetches to standard HTTP(S) ports.
 _ALLOWED_PORTS: frozenset[int] = frozenset({80, 443, 8080, 8443})
+
+_MAX_REDIRECTS = 5
+
+# Media types that are never tabular data. ``text/plain`` and
+# ``application/octet-stream`` stay allowed (many hosts serve CSV that way),
+# so the body is sniffed as well: see ``_check_tabular_body``.
+_REJECTED_CONTENT_TYPE_PREFIXES = (
+    "text/html",
+    "application/xhtml",
+    "text/xml",
+    "application/xml",
+    "application/openmetrics-text",
+    "text/css",
+    "text/javascript",
+    "application/javascript",
+    "application/pdf",
+    "application/zip",
+    "image/",
+    "audio/",
+    "video/",
+    "font/",
+)
+
+
+@lru_cache(maxsize=8)
+def _parse_cidrs(
+    value: str,
+) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    """Parse a comma-separated CIDR list (``settings.fetch_blocked_cidrs``)."""
+    return tuple(
+        ipaddress.ip_network(part.strip(), strict=False)
+        for part in value.split(",")
+        if part.strip()
+    )
+
+
+def url_for_log(url: str | httpx.URL) -> str:
+    """Return *url* for logging: complete, but without any ``user:pass@`` part."""
+    try:
+        parsed = httpx.URL(url)
+        if parsed.userinfo:
+            parsed = parsed.copy_with(userinfo=b"")
+        return str(parsed)
+    except Exception:
+        # Not parseable as a URL (e.g. a local path): escape control characters.
+        return repr(str(url))
 
 
 def _validate_port(port: int | None) -> None:
@@ -52,14 +137,19 @@ def _validate_port(port: int | None) -> None:
     if port is None:
         return  # Default port for the scheme — always allowed
     if port not in _ALLOWED_PORTS:
-        raise ValueError(
+        raise BlockedDestinationError(
             f"Port {port} is not permitted for URL fetching. "
             f"Allowed: {sorted(_ALLOWED_PORTS)}"
         )
 
 
 def _is_blocked_ip(addr: str) -> bool:
-    """Check if an IP address falls within a blocked private/internal network."""
+    """Check if an IP address is anything other than a public unicast address.
+
+    Blocked: loopback, link-local, RFC 1918, CGNAT, unique-local, multicast,
+    unspecified, reserved, IPv6 forms that embed an IPv4 address, and the
+    operator's extra ranges (``settings.fetch_blocked_cidrs``).
+    """
     try:
         ip = ipaddress.ip_address(addr)
     except ValueError:
@@ -67,7 +157,39 @@ def _is_blocked_ip(addr: str) -> bool:
     # Unwrap IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1 → 127.0.0.1)
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
-    return any(ip in net for net in _BLOCKED_NETWORKS)
+    if not ip.is_global or ip.is_multicast or ip.is_reserved:
+        return True
+    extra = _parse_cidrs(settings.fetch_blocked_cidrs)
+    return any(
+        ip.version == net.version and ip in net for net in (*_BLOCKED_NETWORKS, *extra)
+    )
+
+
+def _normalise_hostname(hostname: str) -> str:
+    """Lower-case a hostname and drop one trailing dot; reject blocked names.
+
+    IP literals pass through (their address is checked by the caller).
+    """
+    host = hostname.lower()
+    if host.endswith("."):
+        host = host[:-1]
+    if not host or host in _BLOCKED_HOSTNAMES:
+        raise BlockedDestinationError(f"Hostname is not permitted: {hostname}")
+    try:
+        ipaddress.ip_address(host)
+        return host
+    except ValueError:
+        pass  # Not an IP literal — apply the name rules below
+    labels = host.split(".")
+    if (
+        not _HOSTNAME_RE.fullmatch(host)
+        or len(labels) < 2  # single-label: resolved through the search path
+        or not all(labels)
+        or host.endswith(_BLOCKED_HOSTNAME_SUFFIXES)
+        or _NUMERIC_LABEL_RE.fullmatch(labels[-1])
+    ):
+        raise BlockedDestinationError(f"Hostname is not permitted: {hostname}")
+    return host
 
 
 async def _resolve_and_validate(hostname: str) -> str:
@@ -75,74 +197,102 @@ async def _resolve_and_validate(hostname: str) -> str:
 
     For IP literals, validates directly and returns the canonical form.
     For DNS names, resolves via ``getaddrinfo`` (offloaded to a thread pool
-    to avoid blocking the event loop) and checks every result.
+    to avoid blocking the event loop) and checks every result: one blocked
+    address refuses the whole name.
 
     The returned IP is used by ``_SSRFSafeTransport`` to **pin** the TCP
     connection, eliminating the TOCTOU gap between DNS validation and the
     actual ``connect()`` call.
 
     Raises:
-        ValueError: If the hostname is blocked, resolves to a blocked IP,
-                    or cannot be resolved.
+        BlockedDestinationError: If the hostname is blocked, resolves to a
+            blocked IP, or cannot be resolved.
     """
-    if hostname.lower() in _BLOCKED_HOSTNAMES:
-        raise ValueError(f"Hostname is not permitted: {hostname}")
+    host = _normalise_hostname(hostname)
 
     # Direct IP literal — validate without DNS resolution
     parsed_ip = None
     try:
-        parsed_ip = ipaddress.ip_address(hostname)
+        parsed_ip = ipaddress.ip_address(host)
     except ValueError:
         pass  # Not an IP literal — fall through to DNS
 
     if parsed_ip is not None:
-        # Unwrap IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1 → 127.0.0.1)
+        if _is_blocked_ip(host):
+            raise BlockedDestinationError(f"Connection to blocked IP: {hostname}")
+        # Unwrap IPv4-mapped IPv6 (e.g. ::ffff:8.8.8.8 → 8.8.8.8)
         if isinstance(parsed_ip, ipaddress.IPv6Address) and parsed_ip.ipv4_mapped:
             parsed_ip = parsed_ip.ipv4_mapped
-        if any(parsed_ip in net for net in _BLOCKED_NETWORKS):
-            raise ValueError(f"Connection to blocked IP: {hostname}")
         return str(parsed_ip)
 
-    # DNS name — resolve in a thread pool to avoid blocking the event loop
+    # DNS name — resolve in a thread pool to avoid blocking the event loop.
+    # The trailing dot makes the name absolute, so the resolver's search
+    # path can never expand it into a private name.
     loop = asyncio.get_running_loop()
     try:
         addrinfos = await loop.run_in_executor(
             None,
             socket.getaddrinfo,
-            hostname,
+            f"{host}.",
             None,
             socket.AF_UNSPEC,
             socket.SOCK_STREAM,
         )
-    except socket.gaierror:
-        raise ValueError(f"Could not resolve hostname: {hostname}")
+    except (socket.gaierror, UnicodeError):
+        raise BlockedDestinationError(f"Could not resolve hostname: {hostname}")
 
     if not addrinfos:
-        raise ValueError(f"Could not resolve hostname: {hostname}")
+        raise BlockedDestinationError(f"Could not resolve hostname: {hostname}")
 
-    for _, _, _, _, sockaddr in addrinfos:
-        addr = str(sockaddr[0])
+    addrs = [str(sockaddr[0]) for _, _, _, _, sockaddr in addrinfos]
+    for addr in addrs:
         if _is_blocked_ip(addr):
-            logger.warning("SSRF blocked: %s resolved to %s", hostname, addr)
-            raise ValueError(f"URL target is not permitted: {hostname}")
+            logger.warning(
+                "SSRF blocked: %s resolved to %s (all: %s)",
+                hostname,
+                addr,
+                ",".join(dict.fromkeys(addrs)),
+            )
+            raise BlockedDestinationError(f"URL target is not permitted: {hostname}")
 
     # All addresses safe — return the first resolved IP for connection pinning
-    return str(addrinfos[0][4][0])
+    return addrs[0]
 
 
-async def _validate_url_target(url: str) -> None:
-    """Resolve a URL's hostname and reject if any resolved IP is internal or port is blocked.
+async def _validate_url_target(url: str | httpx.URL) -> str:
+    """Apply the full destination guard to a URL and return the IP to connect to.
+
+    Checks scheme, port and hostname, resolves the hostname once and rejects
+    if any resolved IP is blocked. Logs the decision (and, when allowed, the
+    resolved address).
 
     Raises:
-        ValueError: If the hostname resolves to a blocked network, port is not
-                    in the allowlist, or hostname cannot be resolved.
+        BlockedDestinationError: If the destination is refused.
     """
-    parsed = urlparse(url)
-    hostname = parsed.hostname
-    if not hostname:
-        raise ValueError(f"URL has no hostname: {url}")
-    _validate_port(parsed.port)
-    await _resolve_and_validate(hostname)
+    try:
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL:
+        logger.warning("fetch guard: decision=block url=%r reason=invalid URL", url)
+        raise BlockedDestinationError("URL is not valid")
+    try:
+        if parsed.scheme not in ("http", "https"):
+            raise BlockedDestinationError("URL must use http or https scheme")
+        hostname = parsed.raw_host.decode("ascii")
+        if not hostname:
+            raise BlockedDestinationError("URL has no hostname")
+        _validate_port(parsed.port)
+        resolved_ip = await _resolve_and_validate(hostname)
+    except BlockedDestinationError as exc:
+        logger.warning(
+            "fetch guard: decision=block url=%s reason=%s", url_for_log(parsed), exc
+        )
+        raise
+    logger.info(
+        "fetch guard: decision=allow url=%s resolved=%s",
+        url_for_log(parsed),
+        resolved_ip,
+    )
+    return resolved_ip
 
 
 def is_url(value: str) -> bool:
@@ -194,51 +344,28 @@ def _normalise_google_sheets_url(url: str) -> str:
     return url
 
 
-async def _check_redirect(response: httpx.Response) -> None:
-    """Event hook: validate redirect targets against blocked networks."""
-    if response.is_redirect:
-        location = response.headers.get("location", "")
-        if location:
-            try:
-                await _validate_url_target(location)
-            except ValueError:
-                # TooManyRedirects aborts the redirect chain — httpx
-                # has no "redirect rejected" error type.
-                raise httpx.TooManyRedirects(
-                    f"Redirect to blocked address: {location}",
-                    request=response.request,
-                )
-
-
 class _SSRFSafeTransport(httpx.AsyncBaseTransport):
     """Transport that resolves DNS, validates IPs, and pins connections to safe IPs.
 
-    Eliminates the TOCTOU gap between DNS validation and TCP connection
-    by:
+    This is where the destination guard is enforced, for every request
+    (including each redirect hop). It eliminates the TOCTOU gap between
+    DNS validation and TCP connection by:
 
-    1. Resolving the hostname ourselves via ``getaddrinfo``
-    2. Validating every resolved IP against the blocklist
+    1. Resolving the hostname ourselves via ``getaddrinfo``, exactly once
+    2. Validating scheme, port, hostname and every resolved IP
     3. Rewriting the request URL to connect directly to the validated IP
     4. Preserving the original hostname in the ``Host`` header and TLS SNI
        extension so the remote server sees the correct virtual host
-
-    Also enforces the port allowlist at transport time as a
-    second check complementing the pre-flight validation.
     """
 
     def __init__(self) -> None:
         self._transport = httpx.AsyncHTTPTransport(retries=0)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        hostname = request.url.host
-        if not hostname:
-            return await self._transport.handle_async_request(request)
-
-        # Validate port (defence-in-depth — also checked pre-flight)
-        _validate_port(request.url.port)
-
-        # Resolve DNS and validate — returns the first safe IP
-        resolved_ip = await _resolve_and_validate(hostname)
+        # Scheme, port, hostname and resolved-address checks; returns the
+        # one vetted IP this request is allowed to connect to.
+        resolved_ip = await _validate_url_target(request.url)
+        hostname = request.url.host.rstrip(".")
 
         # Pin the URL to the validated IP so the inner transport connects
         # directly without a second (unvalidated) DNS lookup.
@@ -275,50 +402,130 @@ class _SSRFSafeTransport(httpx.AsyncBaseTransport):
         await self._transport.aclose()
 
 
+def _check_content_type(content_type: str) -> None:
+    """Reject responses whose declared media type cannot be tabular data."""
+    lowered = content_type.lower()
+    media_type = lowered.split(";")[0].strip()
+    # Prometheus text exposition is served as "text/plain; version=0.0.4".
+    if media_type.startswith(_REJECTED_CONTENT_TYPE_PREFIXES) or (
+        media_type == "text/plain" and "version=0.0.4" in lowered
+    ):
+        raise ValueError(f"Response is not tabular data. Content-Type: {content_type}")
+
+
+def _check_tabular_body(text: str) -> None:
+    """Reject bodies that are clearly not CSV or a JSON array.
+
+    Without this, pandas happily parses an HTML page, a metrics page or a
+    JSON error object into a one-column "table".
+    """
+    head = text[:1024].lstrip("\ufeff \t\r\n")
+    if (
+        "\x00" in text[:1024]  # binary
+        or head.startswith("<")  # HTML / XML
+        or head.startswith("{")  # JSON object, e.g. an error page
+        or head.startswith(("# HELP ", "# TYPE "))  # metrics exposition
+    ):
+        raise ValueError("Response is not tabular data (content sniff)")
+
+
+async def fetch_url_guarded(url: str) -> tuple[bytes, str]:
+    """GET a caller-supplied URL through the SSRF guard.
+
+    Use this for every server-side fetch of a URL that a caller controls.
+    Redirects are not followed by the HTTP client: each hop (at most
+    ``_MAX_REDIRECTS``) is a new request through ``_SSRFSafeTransport``, so
+    the full guard applies to it, and each hop's target is logged. The body
+    is limited to ``settings.max_fetch_size_bytes``.
+
+    Returns:
+        ``(body, content_type)`` of the final response.
+
+    Raises:
+        BlockedDestinationError: If the URL or a redirect target is refused.
+        ValueError: On a non-tabular content type or an oversized body.
+        httpx.HTTPStatusError: On non-2xx responses.
+    """
+    try:
+        current = httpx.URL(url)
+    except httpx.InvalidURL:
+        raise BlockedDestinationError("URL is not valid")
+
+    async with httpx.AsyncClient(
+        transport=_SSRFSafeTransport(),
+        follow_redirects=False,
+        timeout=60.0,
+    ) as client:
+        for hop in range(_MAX_REDIRECTS + 1):
+            # Stream the response to enforce a size limit before buffering
+            async with client.stream("GET", current) as response:
+                if response.has_redirect_location:
+                    try:
+                        target = current.join(response.headers["location"])
+                    except httpx.InvalidURL:
+                        raise BlockedDestinationError("Redirect target is not valid")
+                    logger.info(
+                        "fetch redirect: hop=%d status=%d from=%s to=%s",
+                        hop + 1,
+                        response.status_code,
+                        url_for_log(current),
+                        url_for_log(target),
+                    )
+                    current = target
+                    continue
+
+                response.raise_for_status()
+                content_type = response.headers.get("content-type", "")
+                _check_content_type(content_type)
+                content_length = response.headers.get("content-length")
+                if (
+                    content_length
+                    and int(content_length) > settings.max_fetch_size_bytes
+                ):
+                    raise ValueError(
+                        f"Response too large ({content_length} bytes, "
+                        f"limit {settings.max_fetch_size_bytes})"
+                    )
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in response.aiter_bytes():
+                    total += len(chunk)
+                    if total > settings.max_fetch_size_bytes:
+                        raise ValueError(
+                            f"Response exceeded size limit ({settings.max_fetch_size_bytes} bytes)"
+                        )
+                    chunks.append(chunk)
+                return b"".join(chunks), content_type
+
+    raise ValueError(f"Too many redirects (limit {_MAX_REDIRECTS})")
+
+
 async def fetch_csv_from_url(url: str) -> pd.DataFrame:
     """Fetch CSV data from a URL and return a DataFrame.
 
     Automatically normalises Google Sheets URLs to their CSV export endpoint.
-    Validates that the URL (and any redirects) do not target internal networks.
+    Validates that the URL (and any redirects) do not target internal networks,
+    and rejects responses that are not tabular (HTML, metrics, JSON objects).
 
     Raises:
         ValueError: If the response cannot be parsed as CSV, or URL targets a blocked network.
         httpx.HTTPStatusError: On non-2xx responses.
     """
     url = _normalise_google_sheets_url(url)
-    await _validate_url_target(url)
+    raw_bytes, content_type = await fetch_url_guarded(url)
 
-    async with httpx.AsyncClient(
-        transport=_SSRFSafeTransport(),
-        follow_redirects=True,
-        max_redirects=5,
-        timeout=60.0,
-        event_hooks={"response": [_check_redirect]},
-    ) as client:
-        # Stream the response to enforce a size limit before buffering
-        async with client.stream("GET", url) as response:
-            response.raise_for_status()
-            content_length = response.headers.get("content-length")
-            if content_length and int(content_length) > settings.max_fetch_size_bytes:
-                raise ValueError(
-                    f"Response too large ({content_length} bytes, "
-                    f"limit {settings.max_fetch_size_bytes})"
-                )
-            chunks: list[bytes] = []
-            total = 0
-            async for chunk in response.aiter_bytes():
-                total += len(chunk)
-                if total > settings.max_fetch_size_bytes:
-                    raise ValueError(
-                        f"Response exceeded size limit ({settings.max_fetch_size_bytes} bytes)"
-                    )
-                chunks.append(chunk)
-            raw_bytes = b"".join(chunks)
-
-    content_type = response.headers.get("content-type", "")
     text = raw_bytes.decode("utf-8", errors="replace")
+    _check_tabular_body(text)
 
-    # Try CSV first
+    # A body that opens with "[" is a JSON array, not CSV
+    if text.lstrip("\ufeff \t\r\n").startswith("["):
+        try:
+            data = json.loads(text)
+            if isinstance(data, list) and data:
+                return pd.DataFrame(data)
+        except (json.JSONDecodeError, ValueError):
+            pass
+
     try:
         df = pd.read_csv(StringIO(text))
         if df.empty:
@@ -327,14 +534,6 @@ async def fetch_csv_from_url(url: str) -> pd.DataFrame:
     except ValueError:
         raise
     except Exception:
-        pass
-
-    # Try JSON array
-    try:
-        data = json.loads(text)
-        if isinstance(data, list) and data:
-            return pd.DataFrame(data)
-    except (json.JSONDecodeError, ValueError):
         pass
 
     raise ValueError(

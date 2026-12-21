@@ -17,6 +17,21 @@ env:
   # REDIS_SENTINEL_ENDPOINTS / REDIS_SENTINEL_MASTER_NAME inherited from
   # values.yaml (albert-valkey.utils.svc.cluster.local:26379 / mymaster).
 
+# Staging talks to the staging engine. Lists replace, so Redis is repeated.
+networkPolicy:
+  egress:
+    inCluster:
+      - namespace: cohort-staging
+        podLabels:
+          app.kubernetes.io/name: cohort-staging
+          app.kubernetes.io/component: engine
+        ports: [8000]
+      - namespace: utils
+        podLabels:
+          app.kubernetes.io/name: valkey
+          app.kubernetes.io/instance: albert-valkey
+        ports: [6379, 26379]
+
 httproute:
   host: mcp-staging.futuresearch.ai
   # Internal: served through the Cloudflare tunnel behind Access

@@ -34,6 +34,7 @@ from futuresearch.ops import (
 )
 from futuresearch.session import list_sessions
 from futuresearch.task import EffortLevel, cancel_task, get_task_cost, get_task_detail
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from futuresearch_mcp import redis_store
@@ -85,7 +86,13 @@ from futuresearch_mcp.tool_helpers import (
     format_sdk_error,
     log_client_info,
 )
-from futuresearch_mcp.utils import fetch_csv_from_url, is_url, save_result_to_csv
+from futuresearch_mcp.utils import (
+    BlockedDestinationError,
+    fetch_csv_from_url,
+    is_url,
+    save_result_to_csv,
+    url_for_log,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1151,7 +1158,13 @@ async def futuresearch_upload_data(
     artifact_id parameter. The data is stored server-side and can be reused
     across multiple tool calls.
     """
-    logger.info("futuresearch_upload_data: source=%.80s", params.source)
+    access_token = get_access_token()
+    caller = (access_token.client_id if access_token else None) or "anon"
+    logger.info(
+        "futuresearch_upload_data: user=%s source=%s",
+        caller,
+        url_for_log(params.source),
+    )
     log_client_info(ctx, "futuresearch_upload_data")
     client = await _get_client(ctx)
 
@@ -1196,6 +1209,16 @@ async def futuresearch_upload_data(
                 text=format_sdk_error(e, doing="uploading data"),
             )
         ]
+    except BlockedDestinationError as e:
+        # Refused by the fetch guard: expected for hostile input, so a warning
+        # rather than an exception event. Same generic text to the caller.
+        logger.warning(
+            "futuresearch_upload_data failed: fetch refused user=%s source=%s reason=%s",
+            caller,
+            url_for_log(params.source),
+            e,
+        )
+        return [TextContent(type="text", text="Unexpected error uploading data.")]
     except Exception:
         logger.exception("futuresearch_upload_data failed")
         return [TextContent(type="text", text="Unexpected error uploading data.")]

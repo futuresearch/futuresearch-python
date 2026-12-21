@@ -418,8 +418,14 @@ class TestResolveAndValidate:
 
     @pytest.mark.asyncio
     async def test_allows_public_ipv6_literal(self):
-        ip = await _resolve_and_validate("2001:db8::1")
-        assert ip == "2001:db8::1"
+        ip = await _resolve_and_validate("2606:4700:4700::1111")
+        assert ip == "2606:4700:4700::1111"
+
+    @pytest.mark.asyncio
+    async def test_blocks_ipv6_documentation_range(self):
+        """Not globally routable, so refused like any other non-public address."""
+        with pytest.raises(ValueError, match="blocked IP"):
+            await _resolve_and_validate("2001:db8::1")
 
     @pytest.mark.asyncio
     async def test_blocks_ipv6_ula(self):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import logging
 from functools import lru_cache
 from urllib.parse import urlparse
@@ -142,6 +143,16 @@ class Settings(BaseSettings):
         description="Maximum response size when fetching CSV from a URL (50 MB).",
     )
 
+    fetch_blocked_cidrs: str = Field(
+        default="34.118.224.0/20",
+        description="Comma-separated CIDRs that URL fetching must never connect "
+        "to, on top of the built-in private/loopback/link-local/reserved ranges. "
+        "For address space that looks public but is internal where the server "
+        "runs: add your cluster's pod and service ranges. The range GKE "
+        "assigns to Services (the default here) is always blocked, whatever "
+        "this is set to.",
+    )
+
     futuresearch_api_key: str | None = Field(
         default=None,
         repr=False,
@@ -179,6 +190,15 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"Non-localhost URLs must use https:// (got {parsed.scheme}://)"
             )
+        return v
+
+    @field_validator("fetch_blocked_cidrs")
+    @classmethod
+    def _validate_cidrs(cls, v: str) -> str:
+        # Fail at startup, not on the first fetch, if the list is malformed.
+        for part in v.split(","):
+            if part.strip():
+                ipaddress.ip_network(part.strip(), strict=False)
         return v
 
     @model_validator(mode="after")

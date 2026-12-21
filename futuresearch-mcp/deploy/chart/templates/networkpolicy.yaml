@@ -37,9 +37,20 @@ spec:
       ports:
         - port: 8000
           protocol: TCP
-
+{{- end }}
+{{- if or .Values.networkPolicy.enabled .Values.networkPolicy.egress.enabled }}
 ---
-# ── 3. Allow MCP pod egress: DNS, Redis, external HTTPS ──────
+# ── 3. MCP pod egress: DNS, engine, Redis, public internet ───
+#
+# UNTESTED DRAFT (2026-12): never applied to a cluster. Rendered when
+# networkPolicy.egress.enabled is true, by itself: it selects only the MCP
+# pods and only restricts their egress, so ingress and every other pod in
+# the namespace are unaffected. Try it on staging before production; a
+# wrong rule here cuts the server off from the engine or Redis.
+#
+# Second layer behind the fetch guard in futuresearch_mcp/utils.py: even if
+# the guard is bypassed, the pod cannot open a connection to anything
+# in-cluster except the engine and Redis, nor to the metadata server.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -51,40 +62,41 @@ spec:
   policyTypes:
     - Egress
   egress:
-    # DNS — restricted to kube-dns in kube-system
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-          podSelector:
-            matchLabels:
-              k8s-app: kube-dns
-      ports:
+    # DNS. Port-only on purpose: with a node-local DNS cache the resolver is
+    # a host-network pod on a link-local address, which pod and namespace
+    # selectors do not match. Narrow it once verified on a live cluster.
+    - ports:
         - port: 53
           protocol: UDP
         - port: 53
           protocol: TCP
-    # Redis (master + Sentinel — cross-namespace IPs)
-    {{- range .Values.networkPolicy.redisCIDRs }}
+    # In-cluster services the server calls (engine API, Redis master and
+    # Sentinel), by namespace and pod labels. Ports are the pods' container
+    # ports, not Service ports.
+    {{- range .Values.networkPolicy.egress.inCluster }}
     - to:
-        - ipBlock:
-            cidr: {{ . }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .podLabels | nindent 14 }}
       ports:
-        - port: {{ $.Values.networkPolicy.redisPort | default 6379 }}
+        {{- range .ports }}
+        - port: {{ . }}
           protocol: TCP
-        - port: {{ $.Values.networkPolicy.redisSentinelPort | default 26379 }}
-          protocol: TCP
+        {{- end }}
     {{- end }}
-    # External HTTPS (FutureSearch API, Supabase, Google Sheets)
+    # Public internet (Supabase, Sentry, and the URLs users ask
+    # futuresearch_upload_data to fetch), minus everything private.
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
             except:
-              - 10.0.0.0/8
-              - 172.16.0.0/12
-              - 192.168.0.0/16
-              - 169.254.0.0/16
+              {{- toYaml .Values.networkPolicy.egress.internetExcept | nindent 14 }}
       ports:
-        - port: 443
+        {{- range .Values.networkPolicy.egress.internetPorts }}
+        - port: {{ . }}
           protocol: TCP
+        {{- end }}
 {{- end }}
