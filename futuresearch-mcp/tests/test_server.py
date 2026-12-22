@@ -361,6 +361,37 @@ class TestProgress:
     """Tests for futuresearch_progress."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("revising", [True, False])
+    async def test_rows_are_held_back_while_forecasts_are_revised(self, revising):
+        mock_client = _make_mock_client()
+        ctx = make_test_context(mock_client)
+        response = _make_task_status_response(completed=1, total=1)
+        assert response.parsed is not None
+        response.parsed.stage = "revising" if revising else None
+        fetch_rows = AsyncMock(return_value=([{"probability": 28}], None))
+
+        with (
+            patch(
+                "futuresearch_mcp.tools.get_task_status_tasks_task_id_status_get.asyncio_detailed",
+                new_callable=AsyncMock,
+                return_value=response,
+            ),
+            patch("futuresearch_mcp.tools._fetch_partial_rows", fetch_rows),
+            patch(
+                "futuresearch_mcp.tools._fetch_summaries",
+                AsyncMock(return_value=(None, None)),
+            ),
+            patch("futuresearch_mcp.tools.asyncio.sleep", new_callable=AsyncMock),
+            override_settings(include_partial_rows=True),
+        ):
+            result = await futuresearch_progress(
+                ProgressInput(task_id=str(uuid4())), ctx
+            )
+
+        assert ('"probability": 28' in result[0].text) is not revising
+        assert ("may still change" in result[0].text) is revising
+
+    @pytest.mark.asyncio
     async def test_progress_api_error(self):
         """Test progress with a typed SDK error surfaces message + retry hint."""
         mock_client = _make_mock_client()

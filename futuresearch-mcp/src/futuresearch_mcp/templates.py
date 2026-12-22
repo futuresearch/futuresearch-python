@@ -532,6 +532,7 @@ function renderProgress(d){
   if(numR>0)h+=`<span>${numR} researcher${numR!==1?"s":""}</span>`;
   if(elapsed)h+=`<span class="eta">${fmtTime(elapsed)}${done?"":" elapsed"}</span>`;
   if(fail&&done)h+=`<span class="status-fail">${fail} failed</span>`;
+  if(!done&&d.stage==="revising")h+=`<span>checking against related forecasts</span>`;
   h+=`</div>`;
   progressContent.innerHTML=h;
 

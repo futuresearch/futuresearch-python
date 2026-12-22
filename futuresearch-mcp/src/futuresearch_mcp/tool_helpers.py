@@ -565,6 +565,20 @@ class TaskState(BaseModel):
 
     @computed_field
     @property
+    def stage(self) -> str | None:
+        # SDKs older than the field leave it in additional_properties
+        stage = getattr(self._response, "stage", None)
+        if not isinstance(stage, str):
+            stage = self._response.additional_properties.get("stage")
+        return stage if stage and not self.is_terminal else None
+
+    @property
+    def is_revising(self) -> bool:
+        """Rows are written, but their forecasts may still change."""
+        return self.stage == "revising"
+
+    @computed_field
+    @property
     def artifact_id(self) -> str:
         aid = self._response.artifact_id
         if aid is not None and not isinstance(aid, Unset):
@@ -665,6 +679,9 @@ class TaskState(BaseModel):
         cursor_arg = f", cursor='{cursor}'" if cursor else ""
         msg = dedent(f"""\
             Running: {self.completed}/{self.total} complete, {self.running} running{fail_part}{pool_part}{aw_part}{uaw_part} ({self.elapsed_s}s elapsed)""")
+
+        if self.is_revising:
+            msg += "\nThe forecasts are being checked against related forecasts and may still change. Do not report any forecast values until the task completes."
 
         if summaries:
             msg += "\n\nAgent activity:" + _format_summary_lines(summaries)

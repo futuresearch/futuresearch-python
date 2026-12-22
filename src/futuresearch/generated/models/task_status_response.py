@@ -40,6 +40,9 @@ class TaskStatusResponse:
         user_active_workers (int | None | Unset): Total semaphore entries across all of this user's tasks
         forecast_consistency (None | TaskStatusResponseForecastConsistencyType0 | Unset): For forecasts: per-question
             footprint keyed by stringified row index. Indicates how each question was weighed against related forecasts.
+        stage (None | str | Unset): What a running task is doing now, when there is something to say. 'revising':
+            forecasts are being checked against related forecasts, so rows already returned may still change. Null once the
+            task ends; more values may be added.
     """
 
     task_id: UUID
@@ -56,6 +59,7 @@ class TaskStatusResponse:
     active_workers: int | None | Unset = UNSET
     user_active_workers: int | None | Unset = UNSET
     forecast_consistency: None | TaskStatusResponseForecastConsistencyType0 | Unset = UNSET
+    stage: None | str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -134,6 +138,12 @@ class TaskStatusResponse:
         else:
             forecast_consistency = self.forecast_consistency
 
+        stage: None | str | Unset
+        if isinstance(self.stage, Unset):
+            stage = UNSET
+        else:
+            stage = self.stage
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -161,6 +171,8 @@ class TaskStatusResponse:
             field_dict["user_active_workers"] = user_active_workers
         if forecast_consistency is not UNSET:
             field_dict["forecast_consistency"] = forecast_consistency
+        if stage is not UNSET:
+            field_dict["stage"] = stage
 
         return field_dict
 
@@ -302,6 +314,15 @@ class TaskStatusResponse:
 
         forecast_consistency = _parse_forecast_consistency(d.pop("forecast_consistency", UNSET))
 
+        def _parse_stage(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        stage = _parse_stage(d.pop("stage", UNSET))
+
         task_status_response = cls(
             task_id=task_id,
             session_id=session_id,
@@ -317,6 +338,7 @@ class TaskStatusResponse:
             active_workers=active_workers,
             user_active_workers=user_active_workers,
             forecast_consistency=forecast_consistency,
+            stage=stage,
         )
 
         task_status_response.additional_properties = d

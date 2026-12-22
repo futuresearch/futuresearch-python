@@ -318,6 +318,31 @@ class TestTaskStateActiveWorkers:
         assert ts.active_workers == 5
 
 
+class TestRevisingStage:
+    def test_running_message_warns_that_values_may_change(self):
+        resp = _make_status_response(status=TaskStatus.RUNNING)
+        resp.stage = "revising"
+        ts = TaskState(resp)
+        assert ts.is_revising
+        assert "Do not report any forecast values" in ts.progress_message("task-r")
+
+    def test_stage_read_from_sdk_without_the_field(self):
+        resp = _make_status_response(
+            status=TaskStatus.RUNNING, additional_properties={"stage": "revising"}
+        )
+        assert TaskState(resp).is_revising
+
+    def test_ordinary_running_message_has_no_warning(self):
+        ts = TaskState(_make_status_response(status=TaskStatus.RUNNING))
+        assert not ts.is_revising
+        assert "may still change" not in ts.progress_message("task-n")
+
+    def test_finished_task_is_not_revising(self):
+        resp = _make_status_response(status=TaskStatus.COMPLETED)
+        resp.stage = "revising"
+        assert not TaskState(resp).is_revising
+
+
 class TestProgressMessageActiveWorkers:
     def test_running_message_includes_active_workers(self):
         p = MagicMock()
