@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 from functools import lru_cache
 from urllib.parse import urlparse
 
@@ -108,7 +109,25 @@ class Settings(BaseSettings):
     )
     client_registration_ttl: PositiveInt = Field(
         default=2_592_000,
-        description="Client registration TTL in seconds (30 days)",
+        description="Client registration TTL in seconds (30 days). Renewed "
+        "every time the client is issued tokens.",
+    )
+    unused_client_registration_ttl: PositiveInt = Field(
+        default=86_400,
+        description="TTL in seconds of a client registration that has not yet "
+        "completed a token exchange (1 day). The first token issue extends it "
+        "to client_registration_ttl.",
+    )
+    max_redirect_uris_per_client: PositiveInt = Field(
+        default=10,
+        description="Maximum number of redirect URIs one client may register.",
+    )
+    mcp_allowed_redirect_hosts: str = Field(
+        default="claude.ai,claude.com",
+        description="Comma-separated hostnames that OAuth clients may use as "
+        "https redirect targets, matched exactly (no wildcards, no subdomains). "
+        "Loopback redirects (http://127.0.0.1, http://localhost, http://[::1], "
+        "any port) are always allowed for desktop and CLI clients (RFC 8252).",
     )
     refresh_token_ttl: PositiveInt = Field(
         default=604_800,
@@ -191,6 +210,26 @@ class Settings(BaseSettings):
                 f"Non-localhost URLs must use https:// (got {parsed.scheme}://)"
             )
         return v
+
+    @field_validator("mcp_allowed_redirect_hosts")
+    @classmethod
+    def _validate_redirect_hosts(cls, v: str) -> str:
+        # Fail at startup on anything that is not a bare hostname, so a typo
+        # (a scheme, a path, a wildcard) cannot silently widen or break the list.
+        hosts = [h.strip().lower() for h in v.split(",") if h.strip()]
+        for host in hosts:
+            if not re.fullmatch(
+                r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", host
+            ):
+                raise ValueError(
+                    f"MCP_ALLOWED_REDIRECT_HOSTS entries must be bare hostnames "
+                    f"such as claude.ai (got {host!r})"
+                )
+        return ",".join(hosts)
+
+    @property
+    def allowed_redirect_hosts(self) -> frozenset[str]:
+        return frozenset(h for h in self.mcp_allowed_redirect_hosts.split(",") if h)
 
     @field_validator("fetch_blocked_cidrs")
     @classmethod

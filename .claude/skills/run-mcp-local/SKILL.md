@@ -50,6 +50,7 @@ Pass these alongside `REDIS_PASSWORD` and `MCP_SERVER_URL`:
 | `ENABLE_SHEETS_TOOLS` | `false` | Register Google Sheets tools |
 | `TRUST_PROXY_HEADERS` | `false` | Trust X-Forwarded-For (required behind tunnel) |
 | `EXTRA_ALLOWED_HOSTS` | (empty) | Extra hostnames for DNS rebinding allowlist |
+| `MCP_ALLOWED_REDIRECT_HOSTS` | `claude.ai,claude.com` | https hosts OAuth clients may redirect to (exact match). Loopback redirects (`http://127.0.0.1`, `localhost`, `[::1]`, any port) are always allowed. A client registering any other redirect gets `invalid_redirect_uri` |
 
 These are templated in `docker-compose.local.yaml` as `${VAR:-default}` — the container must be **recreated** (not just restarted) for env var changes to take effect.
 
@@ -207,6 +208,7 @@ Note: `mcp_call.py` only works against `--no-auth` servers. It doesn't do OAuth,
 |---------|----------|
 | `required variable REDIS_PASSWORD is missing` | Pass `REDIS_PASSWORD=testpass` as env var |
 | `required variable MCP_SERVER_URL is missing` | Pass `MCP_SERVER_URL=http://localhost:8000` (or tunnel URL) |
+| `invalid_redirect_uri` on connect | The client's callback host is not in `MCP_ALLOWED_REDIRECT_HOSTS` (and not loopback). Add the exact host if the client is trusted |
 | OAuth 401 when connecting via tunnel | `MCP_SERVER_URL` doesn't match the tunnel URL, or `TRUST_PROXY_HEADERS=true` is missing |
 | OAuth discovery returns 404 | **Check `lsof -i :8000`** — a stale local process is likely shadowing Docker. Kill it and restart containers with `down`/`up` (not just `restart`) |
 | Port 8000 already in use | `lsof -ti :8000 | xargs kill -9` then restart |

@@ -21,17 +21,18 @@ from starlette.exceptions import HTTPException
 from starlette.responses import HTMLResponse, RedirectResponse
 
 from futuresearch_mcp.auth import (
+    ACCESS_TOKEN_PREFIX,
     AccountChoice,
     FuturesearchAuthorizationCode,
     FuturesearchAuthProvider,
     FuturesearchRefreshToken,
     PendingAuth,
-    PendingSelection,
+    PendingConsent,
     SupabaseTokenResponse,
     SupabaseTokenVerifier,
 )
 from futuresearch_mcp.redis_store import account_selection_key, user_token_key
-from futuresearch_mcp.templates import render_account_selector
+from futuresearch_mcp.templates import render_consent_page
 
 # TTL/rate-limit defaults matching HttpSettings defaults.
 _AUTH_CODE_TTL = 300
@@ -435,7 +436,7 @@ def test_client():
     """A minimal OAuthClientInformationFull for tests."""
     return OAuthClientInformationFull(
         client_id="test-client-id",
-        redirect_uris=[AnyUrl("https://example.com/callback")],
+        redirect_uris=[AnyUrl("https://claude.ai/api/mcp/auth_callback")],
     )
 
 
@@ -448,7 +449,7 @@ class TestAuthProvider:
         auth_code_obj = FuturesearchAuthorizationCode(
             code=auth_code_str,
             client_id="test-client-id",
-            redirect_uri=AnyUrl("https://example.com/callback"),
+            redirect_uri=AnyUrl("https://claude.ai/api/mcp/auth_callback"),
             redirect_uri_provided_explicitly=True,
             code_challenge="test-challenge",
             scopes=["read"],
@@ -499,7 +500,9 @@ class TestAuthProvider:
                 test_client, refresh_token, scopes=["read", "write", "admin"]
             )
 
-        assert result.access_token == fake_jwt
+        # The client gets an opaque token, never the Supabase JWT.
+        assert result.access_token.startswith(ACCESS_TOKEN_PREFIX)
+        assert result.access_token != fake_jwt
         # Should only get the intersection: ["read", "write"] & ["read", "write", "admin"]
         # Load the new refresh token from Redis to check scopes
         new_rt_str = result.refresh_token
@@ -655,7 +658,7 @@ class TestRedirectUriValidation:
         params = AuthorizationParams(
             state="s1",
             scopes=["read"],
-            redirect_uri=AnyUrl("https://example.com/callback"),
+            redirect_uri=AnyUrl("https://claude.ai/api/mcp/auth_callback"),
             code_challenge="challenge",
             redirect_uri_provided_explicitly=True,
         )
@@ -732,7 +735,7 @@ class TestClientIdMismatch:
         auth_code_obj = FuturesearchAuthorizationCode(
             code=auth_code_str,
             client_id="other-client-id",
-            redirect_uri=AnyUrl("https://example.com/callback"),
+            redirect_uri=AnyUrl("https://claude.ai/api/mcp/auth_callback"),
             redirect_uri_provided_explicitly=True,
             code_challenge="test-challenge",
             scopes=["read"],
@@ -748,7 +751,7 @@ class TestClientIdMismatch:
 
         wrong_client = OAuthClientInformationFull(
             client_id="wrong-client-id",
-            redirect_uris=[AnyUrl("https://example.com/callback")],
+            redirect_uris=[AnyUrl("https://claude.ai/api/mcp/auth_callback")],
         )
         result = await provider.load_authorization_code(wrong_client, auth_code_str)
         assert result is None
@@ -771,7 +774,7 @@ class TestClientIdMismatch:
 
         wrong_client = OAuthClientInformationFull(
             client_id="wrong-client-id",
-            redirect_uris=[AnyUrl("https://example.com/callback")],
+            redirect_uris=[AnyUrl("https://claude.ai/api/mcp/auth_callback")],
         )
         result = await provider.load_refresh_token(wrong_client, "rt-mismatch")
         assert result is None
@@ -810,7 +813,7 @@ class TestAuthCodeExpiration:
         auth_code_obj = FuturesearchAuthorizationCode(
             code=auth_code_str,
             client_id="test-client-id",
-            redirect_uri=AnyUrl("https://example.com/callback"),
+            redirect_uri=AnyUrl("https://claude.ai/api/mcp/auth_callback"),
             redirect_uri_provided_explicitly=True,
             code_challenge="test-challenge",
             scopes=["read"],
@@ -914,13 +917,26 @@ class TestSupabaseResponseValidation:
 # ── Login page and provider redirect tests ────────────────────────────
 
 
+def _store_client(provider_redis, **overrides) -> OAuthClientInformationFull:
+    """Register the test client directly in the Redis mock."""
+    fields = {
+        "client_id": "test-client-id",
+        "client_name": "Claude",
+        "redirect_uris": [AnyUrl("https://claude.ai/api/mcp/auth_callback")],
+    }
+    fields.update(overrides)
+    client = OAuthClientInformationFull(**fields)
+    provider_redis._store[f"mcp:client:{client.client_id}"] = client.model_dump_json()
+    return client
+
+
 def _store_pending(provider_redis, state: str) -> PendingAuth:
     pending = PendingAuth(
         client_id="test-client-id",
         params=AuthorizationParams(
             state="s1",
             scopes=["read"],
-            redirect_uri=AnyUrl("https://example.com/callback"),
+            redirect_uri=AnyUrl("https://claude.ai/api/mcp/auth_callback"),
             code_challenge="challenge",
             redirect_uri_provided_explicitly=True,
         ),
@@ -1025,6 +1041,7 @@ class TestPasswordLogin:
         self, provider, provider_redis
     ):
         _async_pipe(provider_redis)
+        _store_client(provider_redis)
         state = secrets.token_urlsafe(32)
         _store_pending(provider_redis, state)
         supa = SupabaseTokenResponse(access_token="supa-at", refresh_token="supa-rt")
@@ -1054,7 +1071,7 @@ class TestPasswordLogin:
             "password", {"email": "a@b.co", "password": "pw"}
         )
         assert isinstance(resp, HTMLResponse)
-        assert "Choose an account" in bytes(resp.body).decode()
+        assert "Allow access to FutureSearch?" in bytes(resp.body).decode()
         # The pending state is single-use.
         assert f"mcp:pending:{state}" not in provider_redis._store
 
@@ -1140,7 +1157,7 @@ def _pending_auth() -> PendingAuth:
         params=AuthorizationParams(
             state="client-state",
             scopes=["read"],
-            redirect_uri=AnyUrl("https://example.com/callback"),
+            redirect_uri=AnyUrl("https://claude.ai/api/mcp/auth_callback"),
             code_challenge="challenge",
             redirect_uri_provided_explicitly=True,
         ),
@@ -1227,92 +1244,70 @@ class TestFetchAccounts:
             assert await provider._fetch_accounts_safe("supa-jwt") == []
 
 
-class TestHandleCallbackSelector:
+class TestHandleCallbackConsent:
+    @staticmethod
+    async def _callback(provider, supa, *, accounts=None, fetch_error=None):
+        fetch = AsyncMock(side_effect=fetch_error, return_value=accounts or [])
+        with (
+            patch.object(
+                provider,
+                "_validate_callback_request",
+                new_callable=AsyncMock,
+                return_value=(_pending_auth(), supa),
+            ),
+            patch.object(provider, "_fetch_accounts", fetch),
+        ):
+            return await provider.handle_callback(MagicMock())
+
     @pytest.mark.asyncio
-    async def test_renders_selector_for_multiple_accounts(
-        self, provider, provider_redis
-    ):
+    async def test_renders_consent_with_accounts(self, provider, provider_redis):
+        _store_client(provider_redis)
         supa = SupabaseTokenResponse(access_token="supa-at", refresh_token="supa-rt")
         accounts = [
             AccountChoice(account_id="user-1", name="Personal", personal=True),
             AccountChoice(account_id="team-a", name="Alpha", personal=False),
         ]
-        with (
-            patch.object(
-                provider,
-                "_validate_callback_request",
-                new_callable=AsyncMock,
-                return_value=(_pending_auth(), supa),
-            ),
-            patch.object(
-                provider,
-                "_fetch_accounts",
-                new_callable=AsyncMock,
-                return_value=accounts,
-            ),
-        ):
-            resp = await provider.handle_callback(MagicMock())
+        resp = await self._callback(provider, supa, accounts=accounts)
 
         assert isinstance(resp, HTMLResponse)
         body = bytes(resp.body).decode()
-        assert "Choose an account" in body
+        assert "Allow access to FutureSearch?" in body
+        assert "<strong>Claude</strong> wants to use your FutureSearch account" in body
+        assert "<strong>claude.ai</strong>" in body
         assert 'value="user-1"' in body
         assert 'value="team-a"' in body
+        assert 'action="https://mcp.example.com/auth/consent"' in body
 
-        select_keys = [k for k in provider_redis._store if k.startswith("mcp:select:")]
-        assert len(select_keys) == 1
-        ps = PendingSelection.model_validate_json(provider_redis._store[select_keys[0]])
-        assert ps.account_ids == ["user-1", "team-a"]
-        assert ps.supabase_access_token == "supa-at"
+        consent_keys = [
+            k for k in provider_redis._store if k.startswith("mcp:consent:")
+        ]
+        assert len(consent_keys) == 1
+        pc = PendingConsent.model_validate_json(provider_redis._store[consent_keys[0]])
+        assert pc.account_ids == ["user-1", "team-a"]
+        assert pc.supabase_access_token == "supa-at"
+        # No code exists until the user approves.
+        assert not any(k.startswith("mcp:authcode:") for k in provider_redis._store)
 
     @pytest.mark.asyncio
-    async def test_single_account_still_renders_selector(self, provider):
-        """One account renders the selector too: it confirms the identity."""
+    async def test_single_account_preselected(self, provider, provider_redis):
+        _store_client(provider_redis)
         supa = SupabaseTokenResponse(access_token="supa-at", refresh_token="supa-rt")
         accounts = [AccountChoice(account_id="user-1", name="Personal", personal=True)]
-        with (
-            patch.object(
-                provider,
-                "_validate_callback_request",
-                new_callable=AsyncMock,
-                return_value=(_pending_auth(), supa),
-            ),
-            patch.object(
-                provider,
-                "_fetch_accounts",
-                new_callable=AsyncMock,
-                return_value=accounts,
-            ),
-        ):
-            resp = await provider.handle_callback(MagicMock())
+        resp = await self._callback(provider, supa, accounts=accounts)
 
-        assert isinstance(resp, HTMLResponse)
         body = bytes(resp.body).decode()
         assert 'value="user-1" checked required>' in body
 
     @pytest.mark.asyncio
-    async def test_selector_shows_signed_in_email(self, provider):
+    async def test_consent_shows_signed_in_email(self, provider, provider_redis):
+        _store_client(provider_redis)
         token = jwt.encode({"email": "user@example.com"}, "secret", algorithm="HS256")
         supa = SupabaseTokenResponse(access_token=token, refresh_token="supa-rt")
         accounts = [
             AccountChoice(account_id="user-1", name="Personal", personal=True),
             AccountChoice(account_id="team-a", name="Alpha", personal=False),
         ]
-        with (
-            patch.object(
-                provider,
-                "_validate_callback_request",
-                new_callable=AsyncMock,
-                return_value=(_pending_auth(), supa),
-            ),
-            patch.object(
-                provider,
-                "_fetch_accounts",
-                new_callable=AsyncMock,
-                return_value=accounts,
-            ),
-        ):
-            resp = await provider.handle_callback(MagicMock())
+        resp = await self._callback(provider, supa, accounts=accounts)
 
         body = bytes(resp.body).decode()
         assert "Signed in as" in body
@@ -1322,60 +1317,100 @@ class TestHandleCallbackSelector:
         assert " required>" in body
 
     @pytest.mark.asyncio
-    async def test_failed_account_fetch_skips_selector(self, provider, provider_redis):
+    async def test_failed_account_fetch_still_requires_consent(
+        self, provider, provider_redis
+    ):
+        """Without an account list there is no picker, but consent is still asked."""
+        _store_client(provider_redis)
+        supa = SupabaseTokenResponse(access_token="supa-at", refresh_token="supa-rt")
+        resp = await self._callback(
+            provider, supa, fetch_error=RuntimeError("postgrest down")
+        )
+
+        assert isinstance(resp, HTMLResponse)
+        body = bytes(resp.body).decode()
+        assert "Allow access to FutureSearch?" in body
+        assert 'name="account_id"' not in body
+        assert not any(k.startswith("mcp:authcode:") for k in provider_redis._store)
+
+    @pytest.mark.asyncio
+    async def test_client_name_is_escaped_and_truncated(self, provider, provider_redis):
+        _store_client(
+            provider_redis, client_name="<script>alert(1)</script>" + "x" * 200
+        )
+        supa = SupabaseTokenResponse(access_token="supa-at", refresh_token="supa-rt")
+        resp = await self._callback(provider, supa)
+
+        body = bytes(resp.body).decode()
+        assert "<script>alert(1)" not in body
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body
+        assert "x" * 100 not in body
+
+    @pytest.mark.asyncio
+    async def test_unnamed_client_and_loopback_host(self, provider, provider_redis):
+        _store_client(
+            provider_redis,
+            client_name=None,
+            redirect_uris=[AnyUrl("http://127.0.0.1:33418/callback")],
+        )
+        pending = _pending_auth()
+        pending.params.redirect_uri = AnyUrl("http://127.0.0.1:33418/callback")
         supa = SupabaseTokenResponse(access_token="supa-at", refresh_token="supa-rt")
         with (
             patch.object(
                 provider,
                 "_validate_callback_request",
                 new_callable=AsyncMock,
-                return_value=(_pending_auth(), supa),
+                return_value=(pending, supa),
             ),
             patch.object(
-                provider,
-                "_fetch_accounts",
-                new_callable=AsyncMock,
-                side_effect=RuntimeError("postgrest down"),
+                provider, "_fetch_accounts", new_callable=AsyncMock, return_value=[]
             ),
         ):
             resp = await provider.handle_callback(MagicMock())
 
-        assert isinstance(resp, RedirectResponse)
-        assert resp.headers["location"].startswith("https://example.com/callback?")
-        assert "code=" in resp.headers["location"]
+        body = bytes(resp.body).decode()
+        assert "An application that did not give its name" in body
+        assert "127.0.0.1:33418 (an application on this computer)" in body
 
-        authcode_keys = [
-            k for k in provider_redis._store if k.startswith("mcp:authcode:")
-        ]
-        assert len(authcode_keys) == 1
-        ac = FuturesearchAuthorizationCode.model_validate_json(
-            provider_redis._store[authcode_keys[0]]
-        )
-        assert ac.selected_account_id is None
-
-
-class TestHandleSelectAccount:
     @pytest.mark.asyncio
-    async def test_valid_selection_finishes_login(self, provider, provider_redis):
-        _async_pipe(provider_redis)
-        ps = PendingSelection(
-            pending=_pending_auth(),
-            supabase_access_token="supa-at",
-            supabase_refresh_token="supa-rt",
-            account_ids=["user-1", "team-a"],
-        )
-        await provider_redis.setex(
-            name="mcp:select:sel-state", time=600, value=ps.model_dump_json()
-        )
+    async def test_unknown_client_refused(self, provider, provider_redis):
+        supa = SupabaseTokenResponse(access_token="supa-at", refresh_token="supa-rt")
+        with pytest.raises(HTTPException) as exc:
+            await self._callback(provider, supa)
+        assert exc.value.status_code == 400
+        assert not any(k.startswith("mcp:consent:") for k in provider_redis._store)
 
-        resp = await provider.handle_select_account(
-            _select_request("select_state=sel-state&account_id=team-a")
+
+def _store_consent(provider_redis, key: str, **overrides) -> PendingConsent:
+    fields = {
+        "pending": _pending_auth(),
+        "supabase_access_token": "supa-at",
+        "supabase_refresh_token": "supa-rt",
+        "account_ids": ["user-1", "team-a"],
+    }
+    fields.update(overrides)
+    pc = PendingConsent(**fields)
+    provider_redis._store[f"mcp:consent:{key}"] = pc.model_dump_json()
+    return pc
+
+
+class TestHandleConsent:
+    @pytest.mark.asyncio
+    async def test_allow_finishes_login(self, provider, provider_redis):
+        _async_pipe(provider_redis)
+        _store_consent(provider_redis, "c-state")
+
+        resp = await provider.handle_consent(
+            _select_request("consent_state=c-state&decision=allow&account_id=team-a")
         )
 
         assert isinstance(resp, RedirectResponse)
-        assert resp.headers["location"].startswith("https://example.com/callback?")
-        # Pending selection is consumed (single-use).
-        assert "mcp:select:sel-state" not in provider_redis._store
+        location = resp.headers["location"]
+        assert location.startswith("https://claude.ai/api/mcp/auth_callback?")
+        assert "state=client-state" in location
+        # Pending consent is consumed (single-use).
+        assert "mcp:consent:c-state" not in provider_redis._store
 
         authcode_keys = [
             k for k in provider_redis._store if k.startswith("mcp:authcode:")
@@ -1386,39 +1421,108 @@ class TestHandleSelectAccount:
         assert ac.selected_account_id == "team-a"
 
     @pytest.mark.asyncio
+    async def test_allow_without_account_list(self, provider, provider_redis):
+        _async_pipe(provider_redis)
+        _store_consent(provider_redis, "c-none", account_ids=[])
+
+        resp = await provider.handle_consent(
+            _select_request("consent_state=c-none&decision=allow")
+        )
+
+        assert isinstance(resp, RedirectResponse)
+        authcode_keys = [
+            k for k in provider_redis._store if k.startswith("mcp:authcode:")
+        ]
+        ac = FuturesearchAuthorizationCode.model_validate_json(
+            provider_redis._store[authcode_keys[0]]
+        )
+        assert ac.selected_account_id is None
+
+    @pytest.mark.asyncio
+    async def test_deny_redirects_with_access_denied_and_issues_no_code(
+        self, provider, provider_redis
+    ):
+        _async_pipe(provider_redis)
+        _store_consent(provider_redis, "c-deny")
+
+        resp = await provider.handle_consent(
+            _select_request("consent_state=c-deny&decision=deny")
+        )
+
+        location = resp.headers["location"]
+        assert location.startswith("https://claude.ai/api/mcp/auth_callback?")
+        assert "error=access_denied" in location
+        assert "code=" not in location
+        assert not any(k.startswith("mcp:authcode:") for k in provider_redis._store)
+        assert "mcp:consent:c-deny" not in provider_redis._store
+
+    @pytest.mark.asyncio
+    async def test_missing_decision_rejected(self, provider, provider_redis):
+        """Consent is an explicit action: no decision, no code."""
+        _async_pipe(provider_redis)
+        _store_consent(provider_redis, "c-nod")
+        with pytest.raises(HTTPException) as exc:
+            await provider.handle_consent(
+                _select_request("consent_state=c-nod&account_id=team-a")
+            )
+        assert exc.value.status_code == 400
+        assert not any(k.startswith("mcp:authcode:") for k in provider_redis._store)
+
+    @pytest.mark.asyncio
+    async def test_forged_or_missing_consent_state_rejected(
+        self, provider, provider_redis
+    ):
+        """A cross-site POST cannot know the per-page consent state."""
+        _async_pipe(provider_redis)
+        _store_consent(provider_redis, "real-state")
+        for body in (
+            "consent_state=guessed&decision=allow&account_id=team-a",
+            "decision=allow&account_id=team-a",
+        ):
+            with pytest.raises(HTTPException) as exc:
+                await provider.handle_consent(_select_request(body))
+            assert exc.value.status_code == 400
+        assert not any(k.startswith("mcp:authcode:") for k in provider_redis._store)
+        # The real pending consent is untouched.
+        assert "mcp:consent:real-state" in provider_redis._store
+
+    @pytest.mark.asyncio
+    async def test_consent_state_is_single_use(self, provider, provider_redis):
+        _async_pipe(provider_redis)
+        _store_consent(provider_redis, "c-once")
+        body = "consent_state=c-once&decision=allow&account_id=team-a"
+        await provider.handle_consent(_select_request(body))
+        with pytest.raises(HTTPException) as exc:
+            await provider.handle_consent(_select_request(body))
+        assert exc.value.status_code == 400
+
+    @pytest.mark.asyncio
     async def test_rejects_account_not_in_allowed_set(self, provider, provider_redis):
         _async_pipe(provider_redis)
-        ps = PendingSelection(
-            pending=_pending_auth(),
-            supabase_access_token="a",
-            supabase_refresh_token="b",
-            account_ids=["user-1"],
-        )
-        await provider_redis.setex(
-            name="mcp:select:s2", time=600, value=ps.model_dump_json()
-        )
+        _store_consent(provider_redis, "c2", account_ids=["user-1"])
 
         with pytest.raises(HTTPException) as exc:
-            await provider.handle_select_account(
-                _select_request("select_state=s2&account_id=evil-team")
+            await provider.handle_consent(
+                _select_request("consent_state=c2&decision=allow&account_id=evil-team")
             )
         assert exc.value.status_code == 400
 
     @pytest.mark.asyncio
-    async def test_expired_or_unknown_state_rejected(self, provider, provider_redis):
+    async def test_disallowed_redirect_in_pending_consent_refused(
+        self, provider, provider_redis
+    ):
+        """A pending authorization from before the allow-list cannot finish."""
         _async_pipe(provider_redis)
+        pending = _pending_auth()
+        pending.params.redirect_uri = AnyUrl("https://evil.example/cb")
+        _store_consent(provider_redis, "c-old", pending=pending)
+
         with pytest.raises(HTTPException) as exc:
-            await provider.handle_select_account(
-                _select_request("select_state=missing&account_id=user-1")
+            await provider.handle_consent(
+                _select_request("consent_state=c-old&decision=allow&account_id=user-1")
             )
         assert exc.value.status_code == 400
-
-    @pytest.mark.asyncio
-    async def test_missing_fields_rejected(self, provider, provider_redis):
-        _async_pipe(provider_redis)
-        with pytest.raises(HTTPException) as exc:
-            await provider.handle_select_account(_select_request("account_id=user-1"))
-        assert exc.value.status_code == 400
+        assert not any(k.startswith("mcp:authcode:") for k in provider_redis._store)
 
 
 class TestAccountSelectionPersistence:
@@ -1546,13 +1650,26 @@ class TestAccountSelectionKey:
         )
 
 
-class TestRenderAccountSelector:
+def _consent_html(**overrides) -> str:
+    fields = {
+        "action": "https://mcp.example.com/auth/consent",
+        "consent_state": "st8",
+        "client_name": "Claude",
+        "redirect_host": "claude.ai",
+        "accounts": [("user-1", "Personal")],
+        "signed_in_email": None,
+    }
+    fields.update(overrides)
+    return render_consent_page(**fields)
+
+
+class TestRenderConsentPage:
     def test_escapes_and_requires_explicit_choice(self):
-        html_out = render_account_selector(
-            action="https://mcp.example.com/auth/select-account",
-            select_state="st8",
+        html_out = _consent_html(
             accounts=[("user-1", "Personal"), ("team-x", "<script>Ev&il</script>")],
             signed_in_email="<u>@example.com",
+            client_name='"><img src=x>',
+            redirect_host="<b>host</b>",
         )
         # Multiple accounts: no preselection, first radio carries `required`.
         assert (
@@ -1563,21 +1680,26 @@ class TestRenderAccountSelector:
             "<span>&lt;script&gt;Ev&amp;il&lt;/script&gt;</span>" in html_out
         )
         assert "<script>Ev&il" not in html_out
-        assert 'name="select_state" value="st8"' in html_out
+        assert 'name="consent_state" value="st8"' in html_out
         assert "&lt;u&gt;@example.com" in html_out
+        assert "<img src=x>" not in html_out
+        assert "<b>host</b>" not in html_out
 
     def test_single_account_preselected(self):
-        html_out = render_account_selector(
-            action="https://mcp.example.com/auth/select-account",
-            select_state="st8",
-            accounts=[("user-1", "Personal")],
-            signed_in_email=None,
-        )
+        html_out = _consent_html()
         assert (
             '<input type="radio" name="account_id" value="user-1" checked required>'
             in html_out
         )
         assert "Signed in as" not in html_out
+
+    def test_has_allow_and_cancel(self):
+        html_out = _consent_html(accounts=[])
+        assert 'name="decision" value="allow"' in html_out
+        assert 'name="decision" value="deny"' in html_out
+        # Cancel must work without picking an account.
+        assert "formnovalidate" in html_out
+        assert 'name="account_id"' not in html_out
 
 
 # ── Two-phase refresh token tests ─────────────────────────────────────

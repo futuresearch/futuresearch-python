@@ -179,9 +179,7 @@ def _register_routes(
             auth_provider.handle_password_login
         )
         mcp.custom_route("/auth/callback", ["GET"])(auth_provider.handle_callback)
-        mcp.custom_route("/auth/select-account", ["POST"])(
-            auth_provider.handle_select_account
-        )
+        mcp.custom_route("/auth/consent", ["POST"])(auth_provider.handle_consent)
 
 
 def _configure_mcp_auth(
@@ -195,6 +193,9 @@ def _configure_mcp_auth(
     mcp.settings.auth = AuthSettings(
         issuer_url=AnyHttpUrl(settings.mcp_server_url),
         resource_server_url=AnyHttpUrl(settings.mcp_server_url),
+        # Registration stays open (MCP clients such as Claude register
+        # themselves), but FuturesearchAuthProvider.register_client refuses
+        # redirect URIs outside the allow-list in oauth_redirects.py.
         client_registration_options=ClientRegistrationOptions(enabled=True),
     )
     hostname = urlparse(settings.mcp_server_url).hostname or "localhost"

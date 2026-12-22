@@ -19,17 +19,27 @@ from mcp.server.auth.provider import (
     AuthorizationParams,
     OAuthAuthorizationServerProvider,
     RefreshToken,
+    RegistrationError,
     TokenError,
     TokenVerifier,
+    construct_redirect_uri,
 )
-from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
-from pydantic import BaseModel
+from mcp.shared.auth import (
+    InvalidRedirectUriError,
+    OAuthClientInformationFull,
+    OAuthToken,
+)
+from pydantic import AnyUrl, BaseModel
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from futuresearch_mcp.config import settings
 from futuresearch_mcp.middleware import get_client_ip
+from futuresearch_mcp.oauth_redirects import (
+    redirect_display_host,
+    redirect_uri_rejection,
+)
 from futuresearch_mcp.redis_store import (
     account_selection_key,
     build_key,
@@ -37,7 +47,7 @@ from futuresearch_mcp.redis_store import (
     encrypt_value,
     user_token_key,
 )
-from futuresearch_mcp.templates import render_account_selector, render_login_page
+from futuresearch_mcp.templates import render_consent_page, render_login_page
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
@@ -51,6 +61,53 @@ OAUTH_PROVIDERS: dict[str, dict[str, str]] = {
     "github": {},
     "azure": {"scopes": "email"},
 }
+
+# Access tokens handed to MCP clients are opaque: this prefix plus random bytes.
+# The Supabase session behind one stays in Redis (see StoredAccessToken), so a
+# client never holds a credential that works anywhere but this server.
+ACCESS_TOKEN_PREFIX = "fsmcp_at_"
+
+_MAX_TOKEN_LENGTH = 256
+_MAX_CLIENT_NAME_LENGTH = 200
+_CONSENT_NAME_DISPLAY_LENGTH = 80
+
+
+def access_token_key(token: str) -> str:
+    """Redis key for an opaque access token (keyed by hash, never the token)."""
+    return build_key("access", hashlib.sha256(token.encode()).hexdigest())
+
+
+class StoredAccessToken(BaseModel):
+    """What an opaque access token stands for, kept server-side in Redis."""
+
+    supabase_access_token: str
+    user_id: str
+    client_id: str
+    scopes: list[str]
+    expires_at: int
+
+
+class AllowListedClientInformation(OAuthClientInformationFull):
+    """A registered client whose redirect URIs must also pass the allow-list.
+
+    The authorize endpoint calls ``validate_redirect_uri`` before anything
+    else, and treats InvalidRedirectUriError as "do not redirect, show the
+    error". Enforcing the allow-list here therefore refuses a bad redirect
+    without ever sending the browser to it, including for clients registered
+    before the allow-list existed.
+    """
+
+    def validate_redirect_uri(self, redirect_uri: AnyUrl | None) -> AnyUrl:
+        uri = super().validate_redirect_uri(redirect_uri)
+        if reason := redirect_uri_rejection(str(uri)):
+            raise InvalidRedirectUriError(reason)
+        return uri
+
+
+def _client_redirects_allowed(client: OAuthClientInformationFull) -> bool:
+    return bool(client.redirect_uris) and all(
+        redirect_uri_rejection(str(u)) is None for u in client.redirect_uris or []
+    )
 
 
 class SupabaseTokenVerifier(TokenVerifier):
@@ -133,7 +190,14 @@ class SupabaseTokenVerifier(TokenVerifier):
         )
 
     async def verify_token(self, token: str) -> AccessToken | None:
-        # JWKS verification (production path — asymmetric keys).
+        # Opaque tokens issued by our own OAuth flow: resolve server-side to
+        # the Supabase session they stand for.
+        if token.startswith(ACCESS_TOKEN_PREFIX):
+            return await self._verify_opaque_token(token)
+
+        # JWKS verification (production path — asymmetric keys). Raw Supabase
+        # JWTs are still accepted from first-party callers that already hold
+        # the user's session (JWT passthrough).
         result = await self._verify_jwt_via_jwks(token)
         if result is not None:
             return result
@@ -147,6 +211,38 @@ class SupabaseTokenVerifier(TokenVerifier):
                 "Token verification failed: both JWKS and Supabase fallback returned None"
             )
         return result
+
+    async def _verify_opaque_token(self, token: str) -> AccessToken | None:
+        """Resolve an opaque MCP access token to the Supabase session behind it.
+
+        The returned AccessToken carries the Supabase JWT as ``token``: that is
+        what tools forward to the API. It lives only in server memory for the
+        request and is never sent back to the client.
+        """
+        if len(token) > _MAX_TOKEN_LENGTH:
+            return None
+        try:
+            raw = await self._redis.get(access_token_key(token))
+            if raw is None:
+                logger.warning("Unknown or expired opaque access token presented")
+                return None
+            stored = StoredAccessToken.model_validate_json(decrypt_value(raw))
+            if stored.expires_at <= int(time.time()):
+                return None
+            if await self._is_revoked(token) or await self._is_revoked(
+                stored.supabase_access_token
+            ):
+                logger.warning("Revoked token presented")
+                return None
+        except Exception:
+            logger.exception("Unexpected error during opaque token verification")
+            return None
+        return AccessToken(
+            token=stored.supabase_access_token,
+            client_id=stored.user_id,
+            scopes=stored.scopes,
+            expires_at=stored.expires_at,
+        )
 
     async def _verify_jwt_via_jwks(self, token: str) -> AccessToken | None:
         """Verify a Supabase JWT using the project's JWKS endpoint."""
@@ -273,11 +369,14 @@ class AccountChoice(BaseModel):
     personal: bool
 
 
-class PendingSelection(BaseModel):
-    """Saved between the account-selector page (GET) and its POST submit.
+class PendingConsent(BaseModel):
+    """Saved between the consent page and its POST submit.
 
-    Holds the tokens exchanged in the callback plus the set of accounts the
-    user may legitimately pick.
+    Holds the tokens exchanged at sign-in plus the set of accounts the user
+    may legitimately pick (empty when the account list could not be fetched).
+    Stored under a random, single-use key that is only ever rendered into the
+    signed-in user's consent form, so the key doubles as the form's CSRF token:
+    an approval can only be submitted by someone who was shown that page.
     """
 
     pending: PendingAuth
@@ -304,15 +403,20 @@ class PendingSelection(BaseModel):
 #                                                              (PKCE)
 #   2b. (email+password) ────►  password grant ────────────►  POST /token
 #                                                              (password)
-#   4'. either way:              account selector page,
-#                                issue auth code (Redis),
+#   4'. either way:              consent page (client name,
+#                                redirect host, account pick)
+#   4''. POST /auth/consent ──►  issue auth code (Redis),
 #                                redirect with ?code=…
 #   5. POST /token     ──────►  load+consume code (GETDEL)
-#                                return Supabase JWT as
-#                                MCP access_token
+#                                store Supabase JWT server-side,
+#                                return an opaque access token
 #   6. (refresh)       ──────►  rotate refresh token (GETDEL)
 #                                refresh via Supabase ──────►  POST /token
-#                                return new JWT                (refresh)
+#                                return new opaque token       (refresh)
+#
+# Redirect URIs must pass the allow-list in oauth_redirects.py at
+# registration, at /authorize, before the code is issued, and again when the
+# client redeems a code or refresh token.
 
 
 class FuturesearchAuthProvider(
@@ -350,18 +454,55 @@ class FuturesearchAuthProvider(
             raise ValueError(f"{action.title()} rate limit exceeded")
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
+        if len(client_id) > _MAX_TOKEN_LENGTH:
+            return None
         _key = build_key("client", client_id)
         client_data = await self._redis.get(_key)
         if client_data is None:
             return None
-        return OAuthClientInformationFull.model_validate_json(client_data)
+        return AllowListedClientInformation.model_validate_json(client_data)
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         if not client_info.client_id:
             raise ValueError("client_id is required")
+        redirect_uris = client_info.redirect_uris or []
+        if not redirect_uris:
+            raise RegistrationError(
+                error="invalid_redirect_uri",
+                error_description="At least one redirect_uri is required",
+            )
+        if len(redirect_uris) > settings.max_redirect_uris_per_client:
+            raise RegistrationError(
+                error="invalid_redirect_uri",
+                error_description=(
+                    f"At most {settings.max_redirect_uris_per_client} "
+                    "redirect_uris may be registered"
+                ),
+            )
+        for uri in redirect_uris:
+            if reason := redirect_uri_rejection(str(uri)):
+                logger.info("Refused client registration: %s", reason)
+                raise RegistrationError(
+                    error="invalid_redirect_uri",
+                    error_description=(
+                        f"{reason}. Allowed: https URLs on "
+                        f"{', '.join(sorted(settings.allowed_redirect_hosts))}, "
+                        "or a loopback address (127.0.0.1, localhost, [::1])"
+                    ),
+                )
+        if (
+            client_info.client_name
+            and len(client_info.client_name) > _MAX_CLIENT_NAME_LENGTH
+        ):
+            raise RegistrationError(
+                error="invalid_client_metadata",
+                error_description="client_name is too long",
+            )
+        # A registration that never completes a token exchange expires soon;
+        # the first issued token extends it (see _issue_token_response).
         await self._redis.setex(
             name=build_key("client", client_info.client_id),
-            time=settings.client_registration_ttl,
+            time=settings.unused_client_registration_ttl,
             value=client_info.model_dump_json(),
         )
         logger.info("Registered new OAuth client client_id=%s", client_info.client_id)
@@ -395,6 +536,8 @@ class FuturesearchAuthProvider(
             raise ValueError("Client must register at least one redirect_uri")
         if str(params.redirect_uri) not in [str(u) for u in client.redirect_uris]:
             raise ValueError("redirect_uri does not match any registered URI")
+        if reason := redirect_uri_rejection(str(params.redirect_uri)):
+            raise ValueError(reason)
 
     async def _validate_auth_request(
         self, request: Request, action: str, state: str | None, *, consume: bool = False
@@ -417,7 +560,9 @@ class FuturesearchAuthProvider(
         pending_data = decrypt_value(pending_data_encrypted)
         return PendingAuth.model_validate_json(pending_data)
 
-    async def _validate_client(self, pending: PendingAuth) -> None:
+    async def _validate_client(
+        self, pending: PendingAuth
+    ) -> OAuthClientInformationFull:
         client_info = await self.get_client(pending.client_id)
         if client_info is None:
             raise HTTPException(status_code=400, detail="Invalid client")
@@ -427,6 +572,9 @@ class FuturesearchAuthProvider(
             not in [str(u) for u in client_info.redirect_uris]
         ):
             raise HTTPException(status_code=400, detail="Invalid redirect_uri")
+        if redirect_uri_rejection(str(pending.params.redirect_uri)):
+            raise HTTPException(status_code=400, detail="Invalid redirect_uri")
+        return client_info
 
     async def _validate_supabase_code(
         self, code: str, supabase_code_verifier: str
@@ -624,12 +772,19 @@ class FuturesearchAuthProvider(
     async def _continue_after_login(
         self, pending: PendingAuth, supa_tokens: SupabaseTokenResponse
     ) -> Response:
-        """Show the account selector, or finish directly if it can't be built."""
+        """Show the consent page; no code is issued until the user approves."""
+        client_info = await self._validate_client(pending)
         accounts = await self._fetch_accounts_safe(supa_tokens.access_token)
-        if accounts:
-            return await self._render_account_selector(pending, supa_tokens, accounts)
-        return await self._finish_callback(
-            pending, supa_tokens, selected_account_id=None
+        return await self._render_consent(pending, client_info, supa_tokens, accounts)
+
+    @staticmethod
+    def _clear_state_cookie(response: Response) -> None:
+        response.delete_cookie(
+            "__Host-mcp_auth_state",
+            path="/",
+            httponly=True,
+            samesite="lax",
+            secure=True,
         )
 
     async def _finish_callback(
@@ -639,19 +794,19 @@ class FuturesearchAuthProvider(
         selected_account_id: str | None,
     ) -> RedirectResponse:
         """Issue the auth code and redirect back to the MCP client."""
+        # Last check before a code leaves the server.
+        if redirect_uri_rejection(str(pending.params.redirect_uri)):
+            raise HTTPException(status_code=400, detail="Invalid redirect_uri")
         auth_code_str = await self._create_authorisation_code(
             pending, supa_tokens, selected_account_id
         )
-        redirect_params = {"code": auth_code_str, "state": pending.params.state}
-        url = f"{pending.params.redirect_uri}?{urlencode(redirect_params)}"
-        response = RedirectResponse(url=url, status_code=302)
-        response.delete_cookie(
-            "__Host-mcp_auth_state",
-            path="/",
-            httponly=True,
-            samesite="lax",
-            secure=True,
+        url = construct_redirect_uri(
+            str(pending.params.redirect_uri),
+            code=auth_code_str,
+            state=pending.params.state,
         )
+        response = RedirectResponse(url=url, status_code=302)
+        self._clear_state_cookie(response)
         return response
 
     async def _fetch_accounts_safe(
@@ -695,28 +850,34 @@ class FuturesearchAuthProvider(
         choices.sort(key=lambda c: (not c.personal, c.name.lower()))
         return choices
 
-    async def _render_account_selector(
+    async def _render_consent(
         self,
         pending: PendingAuth,
+        client_info: OAuthClientInformationFull,
         supa_tokens: SupabaseTokenResponse,
         accounts: list[AccountChoice],
     ) -> HTMLResponse:
-        """Store the pending selection and render the account-picker page."""
-        select_state = secrets.token_urlsafe(32)
-        pending_selection = PendingSelection(
+        """Store the pending consent and render the consent page."""
+        consent_state = secrets.token_urlsafe(32)
+        pending_consent = PendingConsent(
             pending=pending,
             supabase_access_token=supa_tokens.access_token,
             supabase_refresh_token=supa_tokens.refresh_token,
             account_ids=[a.account_id for a in accounts],
         )
         await self._redis.setex(
-            name=build_key("select", select_state),
+            name=build_key("consent", consent_state),
             time=settings.pending_auth_ttl,
-            value=encrypt_value(pending_selection.model_dump_json()),
+            value=encrypt_value(pending_consent.model_dump_json()),
         )
-        html = render_account_selector(
-            action=f"{settings.mcp_server_url}/auth/select-account",
-            select_state=select_state,
+        client_name = (client_info.client_name or "").strip()
+        if len(client_name) > _CONSENT_NAME_DISPLAY_LENGTH:
+            client_name = client_name[:_CONSENT_NAME_DISPLAY_LENGTH] + "..."
+        html = render_consent_page(
+            action=f"{settings.mcp_server_url}/auth/consent",
+            consent_state=consent_state,
+            client_name=client_name or "An application that did not give its name",
+            redirect_host=redirect_display_host(str(pending.params.redirect_uri)),
             accounts=[(a.account_id, a.name) for a in accounts],
             signed_in_email=self._email_from_supabase_jwt(supa_tokens.access_token),
         )
@@ -736,35 +897,64 @@ class FuturesearchAuthProvider(
         email = claims.get("email")
         return email if isinstance(email, str) else None
 
-    async def handle_select_account(self, request: Request) -> RedirectResponse:
-        """Finish login after the user picks an account on the selector page."""
+    async def handle_consent(self, request: Request) -> RedirectResponse:
+        """Finish login once the user has approved (or declined) the client.
+
+        The form carries the single-use ``consent_state`` key, which is bound
+        server-side to this one pending authorization (client, redirect URI,
+        PKCE challenge, the signed-in session). A request without the key that
+        was rendered into this user's consent page is refused.
+        """
         try:
-            await self._check_rate_limit("select", self._client_ip(request))
+            await self._check_rate_limit("consent", self._client_ip(request))
         except ValueError:
             raise HTTPException(status_code=429, detail="Rate limit exceeded")
 
         body = (await request.body()).decode()
         form = parse_qs(body)
-        select_state = (form.get("select_state") or [""])[0]
+        consent_state = (form.get("consent_state") or [""])[0]
+        decision = (form.get("decision") or [""])[0]
         account_id = (form.get("account_id") or [""])[0]
-        if not select_state or not account_id:
-            raise HTTPException(status_code=400, detail="Missing selection")
+        if not consent_state or len(consent_state) > _MAX_TOKEN_LENGTH:
+            raise HTTPException(status_code=400, detail="Missing consent state")
+        if decision not in ("allow", "deny"):
+            raise HTTPException(status_code=400, detail="Missing decision")
 
-        # GETDEL consumes the pending selection so it can't be replayed.
-        raw = await self._redis.getdel(build_key("select", select_state))
+        # GETDEL consumes the pending consent so it can't be replayed.
+        raw = await self._redis.getdel(build_key("consent", consent_state))
         if raw is None:
-            raise HTTPException(status_code=400, detail="Invalid or expired selection")
-        pending_selection = PendingSelection.model_validate_json(decrypt_value(raw))
+            raise HTTPException(status_code=400, detail="Invalid or expired request")
+        pending_consent = PendingConsent.model_validate_json(decrypt_value(raw))
+        pending = pending_consent.pending
+        if redirect_uri_rejection(str(pending.params.redirect_uri)):
+            raise HTTPException(status_code=400, detail="Invalid redirect_uri")
 
-        if account_id not in pending_selection.account_ids:
-            raise HTTPException(status_code=400, detail="Invalid account")
+        if decision == "deny":
+            logger.info("User declined OAuth consent client_id=%s", pending.client_id)
+            response = RedirectResponse(
+                url=construct_redirect_uri(
+                    str(pending.params.redirect_uri),
+                    error="access_denied",
+                    error_description="The user declined the request",
+                    state=pending.params.state,
+                ),
+                status_code=302,
+            )
+            self._clear_state_cookie(response)
+            return response
+
+        selected_account_id: str | None = None
+        if pending_consent.account_ids:
+            if account_id not in pending_consent.account_ids:
+                raise HTTPException(status_code=400, detail="Invalid account")
+            selected_account_id = account_id
 
         supa_tokens = SupabaseTokenResponse(
-            access_token=pending_selection.supabase_access_token,
-            refresh_token=pending_selection.supabase_refresh_token,
+            access_token=pending_consent.supabase_access_token,
+            refresh_token=pending_consent.supabase_refresh_token,
         )
         return await self._finish_callback(
-            pending_selection.pending, supa_tokens, selected_account_id=account_id
+            pending, supa_tokens, selected_account_id=selected_account_id
         )
 
     async def load_authorization_code(
@@ -772,7 +962,14 @@ class FuturesearchAuthProvider(
         client: OAuthClientInformationFull,
         authorization_code: str,
     ) -> FuturesearchAuthorizationCode | None:
-        if len(authorization_code) > 256:
+        if len(authorization_code) > _MAX_TOKEN_LENGTH:
+            return None
+        if not _client_redirects_allowed(client):
+            logger.warning(
+                "Refused code exchange for client with disallowed redirect_uris "
+                "client_id=%s",
+                client.client_id,
+            )
             return None
 
         key = build_key("authcode", authorization_code)
@@ -850,8 +1047,31 @@ class FuturesearchAuthProvider(
                 value=selected_account_id,
             )
 
+        # The client gets an opaque token. The Supabase JWT it stands for stays
+        # here, expiring with the JWT, and the verifier swaps one for the other
+        # on every request (SupabaseTokenVerifier._verify_opaque_token).
+        opaque_token = ACCESS_TOKEN_PREFIX + secrets.token_urlsafe(32)
+        if (sub := jwt_claims.get("sub")) and expires_in > 0:
+            stored = StoredAccessToken(
+                supabase_access_token=access_token,
+                user_id=sub,
+                client_id=client_id,
+                scopes=scopes,
+                expires_at=int(time.time()) + expires_in,
+            )
+            await self._redis.setex(
+                name=access_token_key(opaque_token),
+                time=expires_in,
+                value=encrypt_value(stored.model_dump_json()),
+            )
+
+        # A client that obtains tokens is in use: keep its registration alive.
+        await self._redis.expire(
+            build_key("client", client_id), settings.client_registration_ttl
+        )
+
         return OAuthToken(
-            access_token=access_token,
+            access_token=opaque_token,
             token_type="Bearer",
             expires_in=expires_in,
             refresh_token=rt_str,
@@ -873,11 +1093,10 @@ class FuturesearchAuthProvider(
         )
 
     async def load_access_token(self, token: str) -> AccessToken | None:
-        # Accept raw Supabase JWTs directly (JWT passthrough path).
-        # This allows the CC app to forward the user's session JWT without an
-        # OAuth dance.  Backward-compatible: clients using the existing OAuth
-        # flow continue to receive MCP-issued tokens, which are Supabase JWTs
-        # under the hood, so they are also accepted here.
+        # Accepts both the opaque tokens our OAuth flow issues and raw Supabase
+        # JWTs (JWT passthrough, so the FutureSearch app can forward the user's
+        # session without an OAuth dance). The returned token is the Supabase
+        # JWT in both cases.
         result = await self._token_verifier.verify_token(token)
         if result is None:
             return None
@@ -891,7 +1110,13 @@ class FuturesearchAuthProvider(
     async def load_refresh_token(
         self, client: OAuthClientInformationFull, refresh_token: str
     ) -> FuturesearchRefreshToken | None:
-        if len(refresh_token) > 256:
+        if len(refresh_token) > _MAX_TOKEN_LENGTH:
+            return None
+        if not _client_redirects_allowed(client):
+            logger.warning(
+                "Refused refresh for client with disallowed redirect_uris client_id=%s",
+                client.client_id,
+            )
             return None
 
         key = build_key("refresh", refresh_token)

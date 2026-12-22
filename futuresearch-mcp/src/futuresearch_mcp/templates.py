@@ -2125,6 +2125,10 @@ a.pbtn svg{flex:none}
 button{width:100%;padding:12px;border:0;border-radius:10px;background:#4D4FBD;color:#fff;
   font-size:15px;font-weight:600;cursor:pointer}
 button:hover{background:#3f41a3}
+.actions{display:flex;flex-direction:column;gap:8px}
+button.secondary{background:transparent;color:inherit;border:1px solid rgba(0,0,0,0.15);font-weight:500}
+button.secondary:hover{background:#f6f6fb}
+p.client{padding:12px 14px;border-radius:10px;background:rgba(77,79,189,0.06);color:inherit}
 @media(prefers-color-scheme:dark){
   body{color:#ededed;background:#161616}
   .card{background:#1e1e1e;border-color:rgba(255,255,255,0.1);box-shadow:none}
@@ -2138,6 +2142,9 @@ button:hover{background:#3f41a3}
   .divider::before,.divider::after{background:rgba(255,255,255,0.12)}
   .field input{border-color:rgba(255,255,255,0.18)}
   .field input:focus{border-color:#9294F0}
+  button.secondary{border-color:rgba(255,255,255,0.18)}
+  button.secondary:hover{background:#26263a}
+  p.client{background:rgba(146,148,240,0.12)}
 }
 """
 
@@ -2206,19 +2213,25 @@ def render_login_page(
 </body></html>"""
 
 
-def render_account_selector(
+def render_consent_page(
     *,
     action: str,
-    select_state: str,
+    consent_state: str,
+    client_name: str,
+    redirect_host: str,
     accounts: list[tuple[str, str]],
     signed_in_email: str | None,
 ) -> str:
-    """Render the login-page account picker.
+    """Render the consent page shown after sign-in, before any code is issued.
 
-    ``accounts`` is a list of ``(account_id, display_name)`` pairs, personal
-    first. With a single account it is preselected; with several, none is, so
-    the choice has to be made deliberately. All values are user-influenced
-    (team names, ids, the email), so every interpolation is HTML-escaped.
+    It names the client asking for access (its self-declared, registered name)
+    and the host the user will be sent back to, which is the part the server
+    has actually checked. ``accounts`` is a list of ``(account_id,
+    display_name)`` pairs, personal first; when present the user also picks the
+    account the connection will use. With a single account it is preselected;
+    with several, none is, so the choice has to be made deliberately. Every
+    interpolated value is user-influenced (client name, team names, ids, the
+    email), so all of them are HTML-escaped.
     """
     options = []
     for i, (account_id, name) in enumerate(accounts):
@@ -2231,12 +2244,25 @@ def render_account_selector(
             f'<input type="radio" name="account_id" value="{aid}"{checked}{required}>'
             f"<span>{label}</span></label>"
         )
-    options_html = "".join(options)
+    accounts_html = (
+        "<p>Pick the account this connection will use for FutureSearch tasks "
+        "and billing. To change it later, reconnect.</p>"
+        f'<div class="opts">{"".join(options)}</div>'
+        if options
+        else ""
+    )
     action_esc = html.escape(action, quote=True)
-    state_esc = html.escape(select_state, quote=True)
+    state_esc = html.escape(consent_state, quote=True)
     who_html = (
         f'<p class="who">Signed in as <strong>{html.escape(signed_in_email)}</strong></p>'
         if signed_in_email
+        else ""
+    )
+    hint_html = (
+        '<p class="hint">Missing a team you expected? You may be signed in with '
+        "a different login than you use in the FutureSearch app. Try reconnecting "
+        "with a different login method.</p>"
+        if options
         else ""
     )
     return f"""<!DOCTYPE html>
@@ -2244,18 +2270,22 @@ def render_account_selector(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
-<title>Choose an account · FutureSearch</title>
+<title>Allow access · FutureSearch</title>
 <style>{_AUTH_PAGES_CSS}</style>
 </head><body>
 <main class="card">
-<h1>Choose an account</h1>
+<h1>Allow access to FutureSearch?</h1>
 {who_html}
-<p>Pick the account this connection will use for FutureSearch tasks and billing. To change it later, reconnect.</p>
+<p class="client"><strong>{html.escape(client_name)}</strong> wants to use your FutureSearch account. It will be able to run tasks, read their results and spend your credits.</p>
+<p>If you allow it, you will be sent back to <strong>{html.escape(redirect_host)}</strong>. Only allow this if you started connecting this application yourself.</p>
 <form method="post" action="{action_esc}">
-<input type="hidden" name="select_state" value="{state_esc}">
-<div class="opts">{options_html}</div>
-<button type="submit">Continue</button>
+<input type="hidden" name="consent_state" value="{state_esc}">
+{accounts_html}
+<div class="actions">
+<button type="submit" name="decision" value="allow">Allow</button>
+<button type="submit" name="decision" value="deny" class="secondary" formnovalidate>Cancel</button>
+</div>
 </form>
-<p class="hint">Missing a team you expected? You may be signed in with a different login than you use in the FutureSearch app. Try reconnecting with a different login method.</p>
+{hint_html}
 </main>
 </body></html>"""
