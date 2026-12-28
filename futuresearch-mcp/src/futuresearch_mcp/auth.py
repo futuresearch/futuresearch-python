@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlencode
 import httpx
 import jwt as pyjwt
 import pydantic
+from cryptography.fernet import InvalidToken
 from jwt import PyJWKClient
 from mcp.server.auth.provider import (
     AccessToken,
@@ -35,7 +36,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from futuresearch_mcp.config import settings
-from futuresearch_mcp.middleware import get_client_ip
+from futuresearch_mcp.middleware import get_client_ip, hit_rate_limit
 from futuresearch_mcp.oauth_redirects import (
     redirect_display_host,
     redirect_uri_rejection,
@@ -69,6 +70,10 @@ ACCESS_TOKEN_PREFIX = "fsmcp_at_"
 
 _MAX_TOKEN_LENGTH = 256
 _MAX_CLIENT_NAME_LENGTH = 200
+# Supabase PKCE codes are UUIDs; anything far longer is not one.
+_MAX_SUPABASE_CODE_LENGTH = 1024
+_MAX_EMAIL_LENGTH = 320  # RFC 5321 path limit
+_MAX_PASSWORD_LENGTH = 1024
 _CONSENT_NAME_DISPLAY_LENGTH = 80
 
 
@@ -353,6 +358,17 @@ class SupabaseTokenResponse(BaseModel):
     refresh_token: str
 
 
+class _SupabaseCodeRejected(Exception):
+    """Supabase refused the code presented at /auth/callback (a 4xx).
+
+    ``_validate_callback_request`` attaches the consumed state so the handler
+    can restore it and show the login page again.
+    """
+
+    state: str | None = None
+    pending: PendingAuth | None = None
+
+
 class PendingAuth(BaseModel):
     """Saved between /authorize and /auth/callback."""
 
@@ -550,6 +566,8 @@ class FuturesearchAuthProvider(
 
         if not state:
             raise HTTPException(status_code=400, detail="Missing state")
+        if len(state) > _MAX_TOKEN_LENGTH:
+            raise HTTPException(status_code=400, detail="Invalid or expired state")
 
         key = build_key("pending", state)
         pending_data_encrypted = (
@@ -557,8 +575,12 @@ class FuturesearchAuthProvider(
         )
         if pending_data_encrypted is None:
             raise HTTPException(status_code=400, detail="Invalid or expired state")
-        pending_data = decrypt_value(pending_data_encrypted)
-        return PendingAuth.model_validate_json(pending_data)
+        try:
+            pending_data = decrypt_value(pending_data_encrypted)
+            return PendingAuth.model_validate_json(pending_data)
+        except (InvalidToken, pydantic.ValidationError):
+            # Unreadable entry (e.g. written under a rotated UPLOAD_SECRET).
+            raise HTTPException(status_code=400, detail="Invalid or expired state")
 
     async def _validate_client(
         self, pending: PendingAuth
@@ -579,15 +601,26 @@ class FuturesearchAuthProvider(
     async def _validate_supabase_code(
         self, code: str, supabase_code_verifier: str
     ) -> SupabaseTokenResponse:
+        """Exchange the callback code. Raises _SupabaseCodeRejected or HTTPException."""
         try:
             return await self._exchange_supabase_code(
                 code=code, code_verifier=supabase_code_verifier
             )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code < 500:
+                # Supabase refused the code: forged, mistyped, expired or
+                # already used. Client input, not a server fault.
+                logger.info(
+                    "Supabase refused the callback code: status=%d",
+                    exc.response.status_code,
+                )
+                raise _SupabaseCodeRejected from None
+            logger.error("Failed to exchange Supabase code: %s", type(exc).__name__)
         except Exception as exc:
             logger.error("Failed to exchange Supabase code: %s", type(exc).__name__)
-            raise HTTPException(
-                status_code=500, detail="Authentication failed. Please try again."
-            )
+        raise HTTPException(
+            status_code=502, detail="Authentication failed. Please try again."
+        )
 
     async def _validate_callback_request(
         self, request: Request
@@ -596,14 +629,21 @@ class FuturesearchAuthProvider(
         state = request.cookies.get("__Host-mcp_auth_state")
         if not code:
             raise HTTPException(status_code=400, detail="Missing code")
+        if len(code) > _MAX_SUPABASE_CODE_LENGTH:
+            raise HTTPException(status_code=400, detail="Invalid code")
         pending = await self._validate_auth_request(
             request, "callback", state, consume=True
         )
 
         await self._validate_client(pending)
-        supa_tokens = await self._validate_supabase_code(
-            code, pending.supabase_code_verifier
-        )
+        try:
+            supa_tokens = await self._validate_supabase_code(
+                code, pending.supabase_code_verifier
+            )
+        except _SupabaseCodeRejected as exc:
+            assert state is not None  # _validate_auth_request refused a missing one
+            exc.state, exc.pending = state, pending
+            raise
         return pending, supa_tokens
 
     @staticmethod
@@ -657,12 +697,62 @@ class FuturesearchAuthProvider(
             request, "start", state, consume=True
         )
         await self._refresh_pending(state, pending)
+        return self._login_page(state)
+
+    @staticmethod
+    def _login_page(
+        state: str,
+        *,
+        status_code: int = 200,
+        email: str = "",
+        error: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> HTMLResponse:
         html = render_login_page(
             provider_url_base=f"{settings.mcp_server_url}/auth/start/{state}",
             password_action=f"{settings.mcp_server_url}/auth/password",
             state=state,
+            email=email,
+            error=error,
         )
-        return HTMLResponse(html)
+        return HTMLResponse(html, status_code=status_code, headers=headers)
+
+    async def _password_attempt_retry_after(
+        self, request: Request, email: str
+    ) -> int | None:
+        """Count one password attempt; seconds to wait if a limit is exceeded.
+
+        Three fixed-window counters in Redis (shared by all pods), checked in
+        this order so a refused attempt stops counting toward the next one:
+
+        - per client IP: one address cannot lock many emails or eat the
+          global budget;
+        - per target email, from any IP: caps guesses against one account
+          however many addresses the attacker has (or spoofs);
+        - global: a ceiling that holds even when both keys above are rotated.
+        """
+        window = settings.password_rate_window
+        client_ip = self._client_ip(request)
+        # Hashed: no addresses in Redis keys, and any input becomes a fixed-size key.
+        email_key = hashlib.sha256(email.lower().encode()).hexdigest()
+        checks = (
+            ("password-ip", client_ip, settings.password_rate_limit_per_ip),
+            ("password-email", email_key, settings.password_rate_limit_per_email),
+            ("password-global", "all", settings.password_rate_limit_global),
+        )
+        for scope, subject, limit in checks:
+            retry_after = await hit_rate_limit(
+                self._redis, scope, subject, limit=limit, window_seconds=window
+            )
+            if retry_after is not None:
+                logger.warning(
+                    "Password login rate limit exceeded scope=%s ip=%s email_sha256=%s",
+                    scope,
+                    client_ip,
+                    email_key[:12],
+                )
+                return retry_after
+        return None
 
     async def handle_provider_start(self, request: Request) -> RedirectResponse:
         """Redirect to Supabase OAuth for the provider chosen on the login page."""
@@ -692,17 +782,35 @@ class FuturesearchAuthProvider(
 
     async def handle_password_login(self, request: Request) -> Response:
         """Finish login from the email+password form on the login page."""
-        body = (await request.body()).decode()
+        body = (await request.body()).decode(errors="replace")
         form = parse_qs(body)
         state = (form.get("state") or [""])[0]
         email = (form.get("email") or [""])[0].strip()
         password = (form.get("password") or [""])[0]
         if not email or not password:
             raise HTTPException(status_code=400, detail="Missing email or password")
+        if len(email) > _MAX_EMAIL_LENGTH or len(password) > _MAX_PASSWORD_LENGTH:
+            raise HTTPException(status_code=400, detail="Invalid email or password")
 
         pending = await self._validate_auth_request(
             request, "password", state, consume=False
         )
+
+        # Only attempts that would reach Supabase are counted (the state is
+        # valid), and they are counted whether or not the password is right.
+        retry_after = await self._password_attempt_retry_after(request, email)
+        if retry_after is not None:
+            return self._login_page(
+                state,
+                status_code=429,
+                email=email,
+                error=(
+                    "Too many sign-in attempts. Wait a few minutes and try "
+                    "again, or use Google, GitHub, or Microsoft if that is "
+                    "how you normally sign in."
+                ),
+                headers={"Retry-After": str(retry_after)},
+            )
 
         try:
             supa_tokens = await self._supabase_token_request(
@@ -710,10 +818,9 @@ class FuturesearchAuthProvider(
             )
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code < 500:
-                html = render_login_page(
-                    provider_url_base=f"{settings.mcp_server_url}/auth/start/{state}",
-                    password_action=f"{settings.mcp_server_url}/auth/password",
-                    state=state,
+                return self._login_page(
+                    state,
+                    status_code=401,
                     email=email,
                     error=(
                         "Invalid email or password. If you normally sign in "
@@ -721,7 +828,6 @@ class FuturesearchAuthProvider(
                         "instead."
                     ),
                 )
-                return HTMLResponse(html, status_code=401)
             logger.error("Supabase password grant failed: %s", type(exc).__name__)
             raise HTTPException(
                 status_code=502, detail="Authentication failed. Please try again."
@@ -766,7 +872,18 @@ class FuturesearchAuthProvider(
         return code
 
     async def handle_callback(self, request: Request) -> Response:
-        pending, supa_tokens = await self._validate_callback_request(request)
+        try:
+            pending, supa_tokens = await self._validate_callback_request(request)
+        except _SupabaseCodeRejected as exc:
+            assert exc.state is not None and exc.pending is not None
+            # The state was consumed above; put it back so the login page
+            # shown with the error still works.
+            await self._refresh_pending(exc.state, exc.pending)
+            return self._login_page(
+                exc.state,
+                status_code=400,
+                error="Sign-in could not be completed. Please try again.",
+            )
         return await self._continue_after_login(pending, supa_tokens)
 
     async def _continue_after_login(
@@ -910,7 +1027,7 @@ class FuturesearchAuthProvider(
         except ValueError:
             raise HTTPException(status_code=429, detail="Rate limit exceeded")
 
-        body = (await request.body()).decode()
+        body = (await request.body()).decode(errors="replace")
         form = parse_qs(body)
         consent_state = (form.get("consent_state") or [""])[0]
         decision = (form.get("decision") or [""])[0]

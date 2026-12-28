@@ -24,7 +24,10 @@ from futuresearch_mcp.config import settings
 from futuresearch_mcp.middleware import (
     BodySizeLimitMiddleware,
     RateLimitMiddleware,
+    RegistrationGuardMiddleware,
     SecurityHeadersMiddleware,
+    get_client_ip,
+    get_peer_ip,
 )
 from futuresearch_mcp.redis_store import get_redis_client
 from futuresearch_mcp.request_context import request_context
@@ -244,11 +247,16 @@ class _RequestLoggingMiddleware(BaseHTTPMiddleware):
                 user_id = None
 
             logger.info(
-                "HTTP %s %s -> %d (%.0fms) user=%s ua=%s",
+                "HTTP %s %s -> %d (%.0fms) ip=%s peer=%s user=%s ua=%s",
                 request.method,
                 request.url.path,
                 response.status_code,
                 elapsed_ms,
+                # ip: the real client, as written by the ingress proxy from
+                # the connection it accepted (see get_client_ip); peer: who
+                # connected to us, i.e. that proxy.
+                get_client_ip(request) or "-",
+                get_peer_ip(request) or "-",
                 user_id or "anon",
                 request.headers.get("user-agent", "-"),
             )
@@ -276,6 +284,8 @@ def _add_middleware(
                 "HTTP rate limiter DISABLED (rate_limit_enabled=false) — "
                 "no per-client request cap on this transport"
             )
+        # Inside the request log, so its 400/429 answers are logged too.
+        app.add_middleware(RegistrationGuardMiddleware, redis=redis_client)
         app.add_middleware(_RequestLoggingMiddleware)
         # Pure-ASGI middlewares — outermost wraps first.
         # SecurityHeaders → BodySizeLimit → Starlette app

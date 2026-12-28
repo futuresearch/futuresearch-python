@@ -49,10 +49,23 @@ class Settings(BaseSettings):
         description="Trust the header named by trusted_ip_header for client IP. "
         "Enable only when behind a trusted reverse proxy.",
     )
+    trust_private_proxy_peers: bool = Field(
+        default=True,
+        description="When the directly connected peer has a private address "
+        "(the in-cluster ingress proxy), take the client IP from X-Real-Ip, "
+        "falling back to the last X-Forwarded-For entry: the values the "
+        "proxy itself writes from the connection it accepted. "
+        "Headers from a public peer are never read. Turn off where clients "
+        "connect straight from a private network with no proxy in between, "
+        "since such a client could then choose its own rate-limit key. "
+        "Ignored when trust_proxy_headers is set. See middleware.get_client_ip.",
+    )
     trusted_ip_header: str = Field(
         default="X-Forwarded-For",
-        description="HTTP header containing the real client IP. "
-        "Use 'CF-Connecting-IP' behind Cloudflare, 'X-Forwarded-For' behind GKE/nginx.",
+        description="HTTP header containing the real client IP, read only when "
+        "trust_proxy_headers is set. Use 'CF-Connecting-IP' only when every "
+        "request really passes through Cloudflare (mcp.futuresearch.ai does "
+        "not); 'X-Forwarded-For' behind GKE/nginx.",
     )
 
     # HTTP-only settings — unused in stdio mode
@@ -72,6 +85,49 @@ class Settings(BaseSettings):
     registration_rate_window: PositiveInt = Field(
         default=60,
         description="Rate limit sliding window in seconds",
+    )
+
+    # Email+password login (POST /auth/password). The password grant is made
+    # server-side, so Supabase sees only our egress IP and its own per-IP
+    # limits do nothing: these are the only brakes on password guessing here.
+    password_rate_window: PositiveInt = Field(
+        default=900,
+        description="Fixed window in seconds for the password login limits.",
+    )
+    password_rate_limit_per_ip: PositiveInt = Field(
+        default=10,
+        description="Max password login attempts per client IP per window.",
+    )
+    password_rate_limit_per_email: PositiveInt = Field(
+        default=5,
+        description="Max password login attempts per target email per window, "
+        "from any IP.",
+    )
+    password_rate_limit_global: PositiveInt = Field(
+        default=300,
+        description="Ceiling on password login attempts per window across all "
+        "clients and pods. Holds even when the client IP is spoofed or rotated.",
+    )
+
+    # Dynamic client registration (POST /register, RegistrationGuardMiddleware).
+    dcr_rate_window: PositiveInt = Field(
+        default=600,
+        description="Fixed window in seconds for the client registration limits.",
+    )
+    dcr_rate_limit_per_ip: PositiveInt = Field(
+        default=60,
+        description="Max client registration requests per client IP per window. "
+        "Generous because hosted MCP clients register for many users from a "
+        "few shared addresses.",
+    )
+    dcr_rate_limit_global: PositiveInt = Field(
+        default=600,
+        description="Ceiling on client registration requests per window across "
+        "all clients and pods.",
+    )
+    dcr_max_body_bytes: PositiveInt = Field(
+        default=65_536,
+        description="Maximum size of a client registration request body.",
     )
 
     # Request rate limiting on the /mcp transport (RateLimitMiddleware).

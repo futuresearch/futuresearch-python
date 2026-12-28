@@ -44,6 +44,17 @@ env:
   # while every client shares one bucket. Re-enable together with
   # TRUST_PROXY_HEADERS=true (so the limit keys on the real client) or a
   # limiter keyed on the authenticated account.
+  #
+  # 2026-12-28: get_client_ip() now reads the X-Real-Ip that Traefik sets
+  # (then the last X-Forwarded-For entry) whenever the peer is a private
+  # address, so the key is the real client without TRUST_PROXY_HEADERS. Do
+  # NOT set TRUSTED_IP_HEADER=CF-Connecting-IP here: this host is not behind
+  # Cloudflare, so that header is whatever the client sends.
+  # The per-client key removes the reason above, but the limiter is still
+  # off here: re-enabling needs a number
+  # that fits the everyrow-cc agent, which reaches this service in-cluster
+  # from a handful of pod IPs. The OAuth endpoints have their own limits
+  # (password login, client registration: see config.py), which are on.
   RATE_LIMIT_ENABLED: "false"
   REDIS_DB: "13"
   SUPABASE_URL: "https://iliivszxpymuffgrwsws.supabase.co"
