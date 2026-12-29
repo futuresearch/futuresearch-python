@@ -77,6 +77,12 @@ class Settings(BaseSettings):
     )
     supabase_url: str = Field(default="")
     supabase_anon_key: str = Field(default="", repr=False)
+    supabase_gateway_key: str = Field(
+        default="",
+        repr=False,
+        description="Sent as x-fs-gateway on database API calls made with a user's "
+        "token. The database refuses them without it once the check is enforced.",
+    )
 
     registration_rate_limit: PositiveInt = Field(
         default=10,

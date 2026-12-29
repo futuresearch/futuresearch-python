@@ -938,6 +938,7 @@ class FuturesearchAuthProvider(
 
     async def _fetch_accounts(self, supabase_access_token: str) -> list[AccountChoice]:
         """List the user's non-gate accounts via the Supabase get_accounts RPC."""
+        gateway_key = settings.supabase_gateway_key
         resp = await self._http_client.post(
             f"{settings.supabase_url}/rest/v1/rpc/get_accounts",
             json={},
@@ -945,6 +946,7 @@ class FuturesearchAuthProvider(
                 "Authorization": f"Bearer {supabase_access_token}",
                 "apikey": settings.supabase_anon_key,
                 "Content-Type": "application/json",
+                **({"x-fs-gateway": gateway_key} if gateway_key else {}),
             },
         )
         resp.raise_for_status()

@@ -31,6 +31,7 @@ from futuresearch_mcp.auth import (
     SupabaseTokenResponse,
     SupabaseTokenVerifier,
 )
+from futuresearch_mcp.config import settings
 from futuresearch_mcp.redis_store import account_selection_key, user_token_key
 from futuresearch_mcp.templates import render_consent_page
 
@@ -1232,6 +1233,17 @@ class TestFetchAccounts:
         assert [a.account_id for a in accounts] == ["user-1", "team-a", "team-b"]
         assert accounts[0].name == "Personal"
         assert accounts[0].personal is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("key", ["", "gateway-key"])
+    async def test_sends_the_gateway_key_only_when_set(
+        self, provider, monkeypatch, key
+    ):
+        monkeypatch.setattr(settings, "supabase_gateway_key", key)
+        post = AsyncMock(return_value=_http_resp([]))
+        with patch.object(provider._http_client, "post", post):
+            await provider._fetch_accounts("supa-jwt")
+        assert post.call_args.kwargs["headers"].get("x-fs-gateway", "") == key
 
     @pytest.mark.asyncio
     async def test_fetch_accounts_safe_swallows_errors(self, provider):
