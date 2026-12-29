@@ -18,7 +18,7 @@ from futuresearch_mcp.middleware import BodySizeLimitMiddleware, RateLimitMiddle
 
 
 def _rate_limit_installed(*, enabled: bool) -> bool:
-    """Wrap a bare app via `_add_middleware` and report whether the limiter is on.
+    """Wrap a bare app via `_wrap_http_app` and report whether the limiter is on.
 
     Exercises the real wiring in `http_config`, not a reimplementation of it.
     """
@@ -27,10 +27,10 @@ def _rate_limit_installed(*, enabled: bool) -> bool:
         return PlainTextResponse("ok")
 
     app = Starlette(routes=[Route("/", _ok)])
-    fake_mcp = SimpleNamespace(streamable_http_app=lambda: app)
+    fake_mcp = SimpleNamespace(streamable_http_app=lambda **_: app)
 
     with patch.object(http_config.settings, "rate_limit_enabled", enabled):
-        http_config._add_middleware(fake_mcp, AsyncMock())  # type: ignore[arg-type]
+        http_config._wrap_http_app(fake_mcp, AsyncMock(), MagicMock())  # type: ignore[arg-type]
         fake_mcp.streamable_http_app()
 
     return any(m.cls is RateLimitMiddleware for m in app.user_middleware)

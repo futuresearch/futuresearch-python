@@ -102,10 +102,10 @@ logger = logging.getLogger(__name__)
     structured_output=False,
     annotations=ToolAnnotations(
         title="Forecast",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     ),
 )
 async def futuresearch_forecast(
@@ -280,10 +280,10 @@ async def futuresearch_forecast(
     structured_output=False,
     annotations=ToolAnnotations(
         title="Decision",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     ),
 )
 async def futuresearch_decision(
@@ -403,10 +403,10 @@ async def futuresearch_decision(
     structured_output=False,
     annotations=ToolAnnotations(
         title="Browse Reference Lists",
-        readOnlyHint=True,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=False,
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
     ),
 )
 async def futuresearch_browse_lists(
@@ -484,10 +484,10 @@ async def futuresearch_browse_lists(
     structured_output=False,
     annotations=ToolAnnotations(
         title="Import Reference List",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=False,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=False,
     ),
 )
 async def futuresearch_use_list(
@@ -568,10 +568,10 @@ async def futuresearch_use_list(
     structured_output=False,
     annotations=ToolAnnotations(
         title="Run Web Research Agents",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     ),
 )
 async def futuresearch_agent(
@@ -664,10 +664,10 @@ async def futuresearch_agent(
     structured_output=False,
     annotations=ToolAnnotations(
         title="Multi-Agent Parallel Research",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     ),
 )
 async def futuresearch_multi_agent(
@@ -768,10 +768,10 @@ async def futuresearch_multi_agent(
     structured_output=False,
     annotations=ToolAnnotations(
         title="Score and Rank Rows",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     ),
 )
 async def futuresearch_rank(
@@ -853,10 +853,10 @@ async def futuresearch_rank(
     structured_output=False,
     annotations=ToolAnnotations(
         title="Deduplicate Rows",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     ),
 )
 async def futuresearch_dedupe(
@@ -939,10 +939,10 @@ async def futuresearch_dedupe(
     structured_output=False,
     annotations=ToolAnnotations(
         title="Merge Two Tables",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     ),
 )
 async def futuresearch_merge(
@@ -1048,10 +1048,10 @@ async def futuresearch_merge(
     structured_output=False,
     annotations=ToolAnnotations(
         title="Classify Rows",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=False,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     ),
 )
 async def futuresearch_classify(
@@ -1131,10 +1131,10 @@ async def futuresearch_classify(
     structured_output=False,
     annotations=ToolAnnotations(
         title="Process Data",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=True,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
     ),
 )
 async def futuresearch_upload_data(
@@ -1308,10 +1308,10 @@ def _report_progress_task_not_found(task_id: str) -> str:
     structured_output=False,
     annotations=ToolAnnotations(
         title="Check Task Progress",
-        readOnlyHint=True,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=False,
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
     ),
 )
 async def futuresearch_progress(
@@ -1417,10 +1417,10 @@ async def futuresearch_progress(
     structured_output=False,
     annotations=ToolAnnotations(
         title="Check Task Status (widget)",
-        readOnlyHint=True,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=False,
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
     ),
     meta={"ui": {"resourceUri": "ui://futuresearch/session.html"}},
 )
@@ -1527,7 +1527,7 @@ async def futuresearch_status(
 
     return CallToolResult(
         content=[TextContent(type="text", text=text)],
-        structuredContent=widget_data,
+        structured_content=widget_data,
     )
 
 
@@ -1536,10 +1536,10 @@ async def futuresearch_status(
     structured_output=False,
     annotations=ToolAnnotations(
         title="Task Data (widget)",
-        readOnlyHint=True,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=False,
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
     ),
     meta={"ui": {"visibility": ["app"]}},
 )
@@ -1592,7 +1592,7 @@ async def futuresearch_task_data(
 
     return CallToolResult(
         content=[TextContent(type="text", text=f"Sent to the widget for {task_id}.")],
-        structuredContent=payload,
+        structured_content=payload,
     )
 
 
@@ -1601,10 +1601,10 @@ async def futuresearch_task_data(
     structured_output=False,
     annotations=ToolAnnotations(
         title="Task Download Link (widget)",
-        readOnlyHint=False,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=False,
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
     ),
     meta={"ui": {"visibility": ["app"]}},
 )
@@ -1639,7 +1639,7 @@ async def futuresearch_task_download(
     mcp_server_url = ctx.request_context.lifespan_context.mcp_server_url
     return CallToolResult(
         content=[TextContent(type="text", text=f"Download link ready for {task_id}.")],
-        structuredContent={
+        structured_content={
             "download_url": f"{mcp_server_url}/api/results/{task_id}/download",
             "poll_token": poll_token,
         },
@@ -1780,10 +1780,10 @@ async def futuresearch_results_http(
     structured_output=False,
     annotations=ToolAnnotations(
         title="List Sessions",
-        readOnlyHint=True,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=False,
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
     ),
 )
 async def futuresearch_list_sessions(
@@ -1858,10 +1858,10 @@ async def futuresearch_list_sessions(
     structured_output=False,
     annotations=ToolAnnotations(
         title="Check Account Balance",
-        readOnlyHint=True,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=False,
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
     ),
 )
 async def futuresearch_balance(ctx: FuturesearchContext) -> list[TextContent]:
@@ -1915,10 +1915,10 @@ async def futuresearch_balance(ctx: FuturesearchContext) -> list[TextContent]:
     structured_output=False,
     annotations=ToolAnnotations(
         title="Get Task Cost",
-        readOnlyHint=True,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=False,
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
     ),
 )
 async def futuresearch_task_cost(
@@ -1977,10 +1977,10 @@ async def futuresearch_task_cost(
     structured_output=False,
     annotations=ToolAnnotations(
         title="List Tasks in a Session",
-        readOnlyHint=True,
-        destructiveHint=False,
-        idempotentHint=True,
-        openWorldHint=False,
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
     ),
 )
 async def futuresearch_list_session_tasks(
@@ -2058,10 +2058,10 @@ async def futuresearch_list_session_tasks(
     structured_output=False,
     annotations=ToolAnnotations(
         title="Cancel a Running Task",
-        readOnlyHint=False,
-        destructiveHint=True,
-        idempotentHint=False,
-        openWorldHint=False,
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=False,
     ),
 )
 async def futuresearch_cancel(
@@ -2108,10 +2108,10 @@ async def futuresearch_cancel(
 # tool, even in test modules that import tools.py without calling main().
 _RESULTS_ANNOTATIONS = ToolAnnotations(
     title="Save Task Results",
-    readOnlyHint=False,
-    destructiveHint=False,
-    idempotentHint=False,
-    openWorldHint=False,
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=False,
+    open_world_hint=False,
 )
 mcp.tool(
     name="futuresearch_results",

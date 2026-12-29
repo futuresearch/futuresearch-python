@@ -152,7 +152,7 @@ def _build_result_response(
 
     return CallToolResult(
         content=[TextContent(type="text", text=summary)],  # pyright: ignore[reportArgumentType]  # list invariance
-        isError=False,
+        is_error=False,
     )
 
 

@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import pytest
 from futuresearch.generated.models import PublicTaskType, TaskStatus
+from mcp.types import TextContent
 
 from futuresearch_mcp.models import ProgressInput
 from futuresearch_mcp.tools import futuresearch_status
@@ -84,8 +85,10 @@ async def _call(
 async def test_running_task_gets_a_widget():
     result, minted = await _call()
 
-    assert result.structuredContent["poll_token"] == "live-token"
-    assert result.structuredContent["progress_url"].endswith(f"/api/progress/{TASK_ID}")
+    assert result.structured_content["poll_token"] == "live-token"
+    assert result.structured_content["progress_url"].endswith(
+        f"/api/progress/{TASK_ID}"
+    )
     minted.assert_not_awaited()
 
 
@@ -94,7 +97,7 @@ async def test_task_older_than_its_records_still_gets_a_widget():
     """The case the widget used to be unreachable in."""
     result, minted = await _call(stored_owner=None, stored_poll_token=None)
 
-    assert result.structuredContent["poll_token"] == "freshly-minted"
+    assert result.structured_content["poll_token"] == "freshly-minted"
     minted.assert_awaited_once()
 
 
@@ -104,13 +107,14 @@ async def test_completed_task_gets_a_widget():
         status=TaskStatus.COMPLETED, stored_owner=None, stored_poll_token=None
     )
 
-    assert result.structuredContent["status"] == TaskStatus.COMPLETED.value
+    assert result.structured_content["status"] == TaskStatus.COMPLETED.value
 
 
 @pytest.mark.asyncio
 async def test_another_accounts_task_reports_state_without_a_widget():
     result, minted = await _call(caller=OTHER)
 
-    assert result.structuredContent is None
+    assert result.structured_content is None
+    assert isinstance(result.content[0], TextContent)
     assert str(TASK_ID) in result.content[0].text
     minted.assert_not_awaited()

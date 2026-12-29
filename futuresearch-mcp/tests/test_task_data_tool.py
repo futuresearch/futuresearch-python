@@ -11,6 +11,7 @@ from futuresearch.generated.models import (
     TaskDetailResponse,
     UnconditionalFraming,
 )
+from mcp.types import TextContent
 
 from futuresearch_mcp.models import TaskDataInput
 from futuresearch_mcp.tools import futuresearch_task_data
@@ -87,9 +88,9 @@ async def _call(
 async def test_returns_progress_in_structured_content():
     result, _ = await _call()
 
-    assert not result.isError
-    assert result.structuredContent["status"] == "running"
-    assert result.structuredContent["completed"] == 1
+    assert not result.is_error
+    assert result.structured_content["status"] == "running"
+    assert result.structured_content["completed"] == 1
 
 
 @pytest.mark.asyncio
@@ -97,8 +98,8 @@ async def test_first_call_includes_task_type_and_spec():
     result, calls = await _call()
 
     assert calls.detail.await_count == 1
-    assert result.structuredContent["task_type"] == "forecast"
-    spec = result.structuredContent["spec"]
+    assert result.structured_content["task_type"] == "forecast"
+    spec = result.structured_content["spec"]
     assert spec["forecast_type"] == "numeric"
     assert spec["output_field"] == "revenue"
     assert spec["framing"] == {"kind": "unconditional"}
@@ -110,16 +111,16 @@ async def test_following_widget_does_not_refetch_the_spec():
     result, calls = await _call(cursor="c1")
 
     assert calls.detail.await_count == 0
-    assert "spec" not in result.structuredContent
-    assert "task_type" not in result.structuredContent
+    assert "spec" not in result.structured_content
+    assert "task_type" not in result.structured_content
 
 
 @pytest.mark.asyncio
 async def test_non_forecast_task_reports_its_type_without_a_spec():
     result, _ = await _call(detail=_detail(None))
 
-    assert result.structuredContent["task_type"] == "rank"
-    assert "spec" not in result.structuredContent
+    assert result.structured_content["task_type"] == "rank"
+    assert "spec" not in result.structured_content
 
 
 @pytest.mark.asyncio
@@ -127,7 +128,7 @@ async def test_results_are_sent_once_the_task_has_stopped():
     result, calls = await _call(progress=_progress("completed"))
 
     assert calls.results.await_count == 1
-    assert result.structuredContent["results"] == ROWS
+    assert result.structured_content["results"] == ROWS
 
 
 @pytest.mark.asyncio
@@ -137,7 +138,7 @@ async def test_results_are_not_sent_before_the_task_stops(status):
     result, calls = await _call(progress=_progress(status))
 
     assert calls.results.await_count == 0
-    assert "results" not in result.structuredContent
+    assert "results" not in result.structured_content
 
 
 @pytest.mark.asyncio
@@ -147,7 +148,7 @@ async def test_results_are_sent_for_every_terminal_status(status):
     result, calls = await _call(progress=_progress(status))
 
     assert calls.results.await_count == 1
-    assert "results" in result.structuredContent
+    assert "results" in result.structured_content
 
 
 @pytest.mark.asyncio
@@ -156,7 +157,7 @@ async def test_progress_failure_is_reported_as_an_error():
         progress_error=FuturesearchClientError("gone", status_code=404)
     )
 
-    assert result.isError
+    assert result.is_error
     # No point asking what the task is when we can't read it.
     assert calls.detail.await_count == 0
 
@@ -167,7 +168,7 @@ async def test_detail_failure_is_reported_as_an_error():
         detail_error=FuturesearchClientError("gone", status_code=404)
     )
 
-    assert result.isError
+    assert result.is_error
 
 
 @pytest.mark.asyncio
@@ -177,7 +178,7 @@ async def test_results_failure_is_reported_as_an_error():
         results_error=FuturesearchClientError("gone", status_code=404),
     )
 
-    assert result.isError
+    assert result.is_error
 
 
 @pytest.mark.asyncio
@@ -186,4 +187,5 @@ async def test_payload_is_kept_out_of_the_model_facing_content():
     result, _ = await _call(progress=_progress("completed"))
 
     assert len(result.content) == 1
+    assert isinstance(result.content[0], TextContent)
     assert "revenue" not in result.content[0].text

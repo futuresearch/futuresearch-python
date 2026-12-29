@@ -33,8 +33,8 @@ from tests.conftest import override_settings
 
 def _widget(result: CallToolResult) -> dict[str, Any]:
     """Extract structuredContent with a non-None assertion (for pyright)."""
-    assert result.structuredContent is not None
-    return result.structuredContent
+    assert result.structured_content is not None
+    return result.structured_content
 
 
 def _text(result: CallToolResult, idx: int = 0) -> str:
@@ -132,7 +132,7 @@ class TestBuildResultResponse:
             page_size=5,
         )
         # No widget JSON for non-first pages
-        assert result.structuredContent is None
+        assert result.structured_content is None
         assert "final page" in _text(result)
 
     def test_no_widget_json_on_subsequent_pages(self):
@@ -148,7 +148,7 @@ class TestBuildResultResponse:
             offset=5,
             page_size=5,
         )
-        assert result.structuredContent is None
+        assert result.structured_content is None
         # Should be the text summary, not JSON
         assert "Showing rows" in _text(result)
 

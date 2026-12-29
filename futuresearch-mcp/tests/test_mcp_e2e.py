@@ -1,6 +1,6 @@
-"""End-to-end MCP protocol tests using ClientSession.
+"""End-to-end MCP protocol tests using the SDK client.
 
-Tests the full JSON-RPC → FastMCP tool dispatch → tool function → response
+Tests the full JSON-RPC → MCPServer tool dispatch → tool function → response
 pipeline, exactly as a real MCP client would experience it. Uses the MCP SDK's
 in-memory transport for fast, reliable in-process testing.
 
@@ -26,11 +26,11 @@ from futuresearch.generated.models.task_progress_info import TaskProgressInfo
 from futuresearch.generated.models.task_status import TaskStatus
 from futuresearch.generated.models.task_status_response import TaskStatusResponse
 from futuresearch.generated.types import Response
-from mcp.server.fastmcp.server import lifespan_wrapper
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client import Client
+from mcp.server.mcpserver.server import lifespan_wrapper
 from mcp.types import TextContent
 
-# Import tools module to trigger @mcp.tool() registration on the FastMCP instance
+# Import tools module to trigger @mcp.tool() registration on the MCPServer instance
 import futuresearch_mcp.tools  # noqa: F401
 from futuresearch_mcp import redis_store
 from futuresearch_mcp.app import mcp as mcp_app
@@ -75,13 +75,13 @@ def _http_state(fake_redis):
 
 @asynccontextmanager
 async def mcp_client():
-    """MCP ClientSession connected to the server via in-memory transport.
+    """MCP client connected to the server via in-memory transport.
 
     Must be used as ``async with mcp_client() as session:`` inside the test
     function (not as a fixture) so the anyio task groups enter and exit in the
     same asyncio task — avoiding cancel-scope conflicts with pytest-asyncio.
     """
-    orig_lifespan = mcp_app._mcp_server.lifespan
+    orig_lifespan = mcp_app._lowlevel_server.lifespan
 
     @asynccontextmanager
     async def _noop_lifespan(_server):
@@ -90,13 +90,13 @@ async def mcp_client():
             mcp_server_url="http://testserver",
         )
 
-    mcp_app._mcp_server.lifespan = lifespan_wrapper(mcp_app, _noop_lifespan)
+    mcp_app._lowlevel_server.lifespan = lifespan_wrapper(mcp_app, _noop_lifespan)
 
     try:
-        async with create_connected_server_and_client_session(mcp_app) as session:
+        async with Client(mcp_app) as session:
             yield session
     finally:
-        mcp_app._mcp_server.lifespan = orig_lifespan
+        mcp_app._lowlevel_server.lifespan = orig_lifespan
 
 
 def _mock_task(task_id: str | None = None):
@@ -215,7 +215,7 @@ class TestMcpProtocol:
                     {"params": {"task_id": task_id}},
                 )
 
-            assert not result.isError
+            assert not result.is_error
             assert isinstance(result.content[-1], TextContent)
             human_text = result.content[-1].text
             assert "5/10" in human_text
@@ -226,7 +226,7 @@ class TestMcpProtocol:
         """Calling a non-existent tool returns an error."""
         async with mcp_client() as session:
             result = await session.call_tool("nonexistent_tool", {})
-            assert result.isError
+            assert result.is_error
 
     @pytest.mark.asyncio
     async def test_call_agent_tool(self, _http_state):
@@ -262,7 +262,7 @@ class TestMcpProtocol:
                     },
                 )
 
-            assert not result.isError
+            assert not result.is_error
             assert len(result.content) == 2
             assert isinstance(result.content[0], TextContent)
             widget = json.loads(result.content[0].text)
@@ -300,7 +300,7 @@ class TestMcpProtocol:
                     {"params": {"task_id": task_id}},
                 )
 
-            assert not result.isError
+            assert not result.is_error
             assert isinstance(result.content[-1], TextContent)
             human_text = result.content[-1].text
             assert "futuresearch_results" in human_text
@@ -329,7 +329,7 @@ class TestMcpProtocol:
             ):
                 result = await session.call_tool("futuresearch_balance", {})
 
-            assert not result.isError
+            assert not result.is_error
             assert len(result.content) == 1
             assert isinstance(result.content[0], TextContent)
             assert "$42.50" in result.content[0].text
@@ -352,7 +352,7 @@ class TestMcpProtocol:
             ):
                 result = await session.call_tool("futuresearch_balance", {})
 
-            assert not result.isError
+            assert not result.is_error
             assert len(result.content) == 1
             item = result.content[0]
             assert isinstance(item, TextContent)
@@ -409,7 +409,7 @@ class TestMcpE2ERealApi:
                     },
                 )
 
-            assert not submit_result.isError
+            assert not submit_result.is_error
             assert isinstance(submit_result.content[0], TextContent)
             task_id = _extract_task_id(submit_result.content[0].text)
             print(f"\nSubmitted agent task: {task_id}")
@@ -426,7 +426,7 @@ class TestMcpE2ERealApi:
                         {"params": {"task_id": task_id}},
                     )
 
-                assert not progress_result.isError
+                assert not progress_result.is_error
                 assert isinstance(progress_result.content[-1], TextContent)
                 text = progress_result.content[-1].text
                 print(f"  Progress: {text.splitlines()[0]}")
@@ -460,6 +460,6 @@ class TestMcpE2ERealApi:
                     {"params": {"task_id": task_id}},
                 )
 
-            assert not results.isError
+            assert not results.is_error
             assert isinstance(results.content[-1], TextContent)
             print(f"  Results: {results.content[-1].text}")

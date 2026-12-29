@@ -1,7 +1,8 @@
 """Tests for the session widget resource as it is actually served."""
 
 import pytest
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
+from mcp.types import InputRequiredResult
 
 from futuresearch_mcp import server
 from futuresearch_mcp.http_config import _register_widgets
@@ -10,9 +11,10 @@ WIDGET_URI = "ui://futuresearch/session.html"
 
 
 async def _serve_widget() -> str:
-    mcp = FastMCP("test")
+    mcp = MCPServer("test")
     _register_widgets(mcp, "https://mcp.example.test")
     contents = await mcp.read_resource(WIDGET_URI)
+    assert not isinstance(contents, InputRequiredResult)
     return "".join(str(c.content) for c in contents)
 
 
@@ -20,7 +22,7 @@ async def _serve_widget() -> str:
 async def test_widget_wraps_arguments_the_way_the_tool_declares_them():
     """Each tool takes one pydantic model, so its arguments nest under params."""
     tools = await server.mcp.list_tools()
-    schema = next(t for t in tools if t.name == "futuresearch_task_data").inputSchema
+    schema = next(t for t in tools if t.name == "futuresearch_task_data").input_schema
     assert schema["required"] == ["params"]
 
     html = await _serve_widget()

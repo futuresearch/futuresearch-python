@@ -45,7 +45,7 @@ class TestRequestUploadUrlInput:
 
 
 def _capture_tool_fn(mock_mcp: MagicMock):
-    """Register upload tool on a mock FastMCP and return the captured function."""
+    """Register upload tool on a mock MCPServer and return the captured function."""
     captured: list[Any] = []
 
     def capture_tool(**_kwargs):

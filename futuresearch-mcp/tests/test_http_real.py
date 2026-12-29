@@ -226,7 +226,7 @@ class TestHttpAgentPipeline:
             HttpResultsInput(task_id=task_id, page_size=1), ctx
         )
 
-        assert not results.isError
+        assert not results.is_error
         page1 = _text(results)
         assert "Results: 2 rows" in page1
         assert "Showing rows 1-1 of 2" in page1

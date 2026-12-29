@@ -6,7 +6,7 @@ import shlex
 from urllib.parse import urlparse, urlunparse
 
 import httpx
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from mcp.types import TextContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import Request
@@ -45,7 +45,7 @@ class RequestUploadUrlInput(BaseModel):
 # ── MCP tool ──────────────────────────────────────────────────
 
 
-def register_upload_tool(mcp: FastMCP, mcp_server_url: str) -> None:
+def register_upload_tool(mcp: MCPServer, mcp_server_url: str) -> None:
     """Register the request_upload_url tool and proxy route (HTTP mode only)."""
 
     @mcp.tool(
@@ -53,10 +53,10 @@ def register_upload_tool(mcp: FastMCP, mcp_server_url: str) -> None:
         structured_output=False,
         annotations=ToolAnnotations(
             title="Request Upload URL",
-            readOnlyHint=False,
-            destructiveHint=False,
-            idempotentHint=False,
-            openWorldHint=False,
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=False,
+            open_world_hint=False,
         ),
     )
     async def request_upload_url(

@@ -5,12 +5,13 @@ from __future__ import annotations
 import logging
 import os
 import time as _time
+from typing import Any
 from urllib.parse import urlparse
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.server import lifespan_wrapper
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.server import lifespan_wrapper
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import AnyHttpUrl
 from redis.asyncio import Redis
@@ -40,9 +41,7 @@ logger = logging.getLogger(__name__)
 
 def configure_http_mode(
     *,
-    mcp: FastMCP,
-    host: str,
-    port: int,
+    mcp: MCPServer,
     no_auth: bool,
     mcp_server_url: str,
 ) -> None:
@@ -77,17 +76,16 @@ def configure_http_mode(
         )
         _configure_mcp_auth(mcp, auth_provider, verifier)
 
-    mcp._mcp_server.lifespan = lifespan_wrapper(mcp, lifespan)
-    mcp.settings.host = host
-    mcp.settings.port = port
-    mcp.settings.stateless_http = True
+    mcp._lowlevel_server.lifespan = lifespan_wrapper(mcp, lifespan)
 
     if no_auth:
         # Disable DNS rebinding protection in --no-auth mode so Docker
         # internal hostnames (e.g. "mcp:8000") aren't rejected as invalid.
-        mcp.settings.transport_security = TransportSecuritySettings(
+        transport_security = TransportSecuritySettings(
             enable_dns_rebinding_protection=False,
         )
+    else:
+        transport_security = _transport_security()
 
     if not no_auth and (not settings.upload_secret or len(settings.upload_secret) < 32):
         raise RuntimeError(
@@ -107,11 +105,11 @@ def configure_http_mode(
 
     _register_widgets(mcp, mcp_server_url, settings.mcp_sandbox_url)
     _register_routes(mcp, redis_client, auth_provider if not no_auth else None)
-    _add_middleware(mcp, redis_client)
+    _wrap_http_app(mcp, redis_client, transport_security)
 
 
 def _register_widgets(
-    mcp: FastMCP, mcp_server_url: str, mcp_sandbox_url: str = ""
+    mcp: MCPServer, mcp_server_url: str, mcp_sandbox_url: str = ""
 ) -> None:
     """Register MCP App widget resources for HTTP mode."""
     connect_domains = [mcp_server_url]
@@ -150,7 +148,7 @@ async def glama_well_known(_request: Request) -> Response:
 
 
 def _register_routes(
-    mcp: FastMCP,
+    mcp: MCPServer,
     redis: Redis,
     auth_provider: FuturesearchAuthProvider | None,
 ) -> None:
@@ -186,27 +184,34 @@ def _register_routes(
 
 
 def _configure_mcp_auth(
-    mcp: FastMCP,
+    mcp: MCPServer,
     auth_provider: FuturesearchAuthProvider,
     verifier: SupabaseTokenVerifier,
 ) -> None:
-    """Wire OAuth provider and JWT verifier into FastMCP."""
+    """Wire OAuth provider and JWT verifier into MCPServer."""
     mcp._auth_server_provider = auth_provider  # type: ignore[arg-type]
     mcp._token_verifier = verifier
     mcp.settings.auth = AuthSettings(
         issuer_url=AnyHttpUrl(settings.mcp_server_url),
         resource_server_url=AnyHttpUrl(settings.mcp_server_url),
+        # SupabaseTokenVerifier checks the audience: Supabase tokens carry its own,
+        # never our URL.
+        validate_token_resource=False,
         # Registration stays open (MCP clients such as Claude register
         # themselves), but FuturesearchAuthProvider.register_client refuses
         # redirect URIs outside the allow-list in oauth_redirects.py.
         client_registration_options=ClientRegistrationOptions(enabled=True),
     )
+
+
+def _transport_security() -> TransportSecuritySettings:
+    """Accept only requests addressed to our own hostnames."""
     hostname = urlparse(settings.mcp_server_url).hostname or "localhost"
     allowed_hosts = [hostname]
     extra = os.environ.get("EXTRA_ALLOWED_HOSTS", "")
     if extra:
         allowed_hosts.extend(h.strip() for h in extra.split(",") if h.strip())
-    mcp.settings.transport_security = TransportSecuritySettings(
+    return TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=allowed_hosts,
     )
@@ -263,15 +268,23 @@ class _RequestLoggingMiddleware(BaseHTTPMiddleware):
             return response
 
 
-def _add_middleware(
-    mcp: FastMCP,
+def _wrap_http_app(
+    mcp: MCPServer,
     redis_client: Redis,
+    transport_security: TransportSecuritySettings,
 ) -> None:
-    """Wrap the ASGI app with request logging, rate limiting, and security headers."""
+    """Set the transport options and wrap the ASGI app with request logging, rate
+    limiting, and security headers."""
     _original = mcp.streamable_http_app
 
-    def _wrapped():
-        app = _original()
+    def _wrapped(**options: Any):
+        # MCPServer.run() passes every transport option, mostly defaults. Ours are
+        # set here so that they hold however the app is built.
+        options |= {
+            "stateless_http": True,
+            "transport_security": transport_security,
+        }
+        app = _original(**options)
         if settings.rate_limit_enabled:
             app.add_middleware(
                 RateLimitMiddleware,

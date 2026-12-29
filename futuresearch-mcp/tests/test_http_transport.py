@@ -2,10 +2,10 @@
 
 Unlike test_integration.py which calls tool functions directly as Python,
 these tests start the server as a subprocess and connect via the MCP SDK's
-streamablehttp_client — the real JSON-RPC-over-HTTP path.
+mcp.client.Client — the real JSON-RPC-over-HTTP path.
 
 Flow tested:
-  streamablehttp_client → HTTP /mcp → JSON-RPC → tool dispatch
+  mcp.client.Client → HTTP /mcp → JSON-RPC → tool dispatch
     → FutureSearch API (real LLM) → poll → preview → paginate → CSV download
 
 Prerequisites:
@@ -35,8 +35,7 @@ from typing import Any
 import httpx
 import pytest
 import redis
-from mcp.client.session import ClientSession
-from mcp.client.streamable_http import streamablehttp_client
+from mcp.client import Client
 from mcp.types import TextContent
 
 # Skip all tests unless opted in
@@ -139,10 +138,8 @@ def mcp_server() -> Generator[str, None, None]:
 async def open_mcp_session(base_url: str):
     """Context manager for an MCP session — must be used within a single task."""
     url = f"{base_url}/mcp"
-    async with streamablehttp_client(url=url) as (read_stream, write_stream, _):
-        async with ClientSession(read_stream, write_stream) as session:
-            await session.initialize()
-            yield session
+    async with Client(url) as session:
+        yield session
 
 
 @pytest.fixture
@@ -156,7 +153,7 @@ async def http_client(mcp_server: str):
 
 
 async def poll_via_mcp(
-    session: ClientSession,
+    session: Client,
     task_id: str,
     max_polls: int = 60,
     interval: float = 3.0,

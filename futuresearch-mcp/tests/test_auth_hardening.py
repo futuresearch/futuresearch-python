@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import pytest
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from starlette.requests import Request
 
 from futuresearch_mcp.auth import (
@@ -25,9 +25,10 @@ from futuresearch_mcp.auth import (
     SupabaseTokenVerifier,
 )
 from futuresearch_mcp.http_config import (
-    _add_middleware,
     _configure_mcp_auth,
     _register_routes,
+    _transport_security,
+    _wrap_http_app,
 )
 from futuresearch_mcp.middleware import get_client_ip
 from tests.conftest import override_settings
@@ -65,10 +66,10 @@ async def hardened_app(fake_redis):
             BASE_URL.replace("mcp", "supabase"), redis=fake_redis
         )
         provider = FuturesearchAuthProvider(redis=fake_redis, token_verifier=verifier)
-        mcp = FastMCP("hardening-test", stateless_http=True)
+        mcp = MCPServer("hardening-test")
         _configure_mcp_auth(mcp, provider, verifier)
         _register_routes(mcp, fake_redis, provider)
-        _add_middleware(mcp, fake_redis)
+        _wrap_http_app(mcp, fake_redis, _transport_security())
         # raise_app_exceptions=False: an unhandled error must show up as the
         # 500 a real client would get, so the tests can assert there is none.
         transport = httpx.ASGITransport(

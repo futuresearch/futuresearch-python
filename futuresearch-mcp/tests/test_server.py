@@ -326,7 +326,7 @@ class TestAgent:
     @pytest.mark.asyncio
     async def test_sdk_error_returns_text_not_exception(self):
         """A generic FuturesearchError from submit produces user-facing text
-        instead of bubbling to FastMCP."""
+        instead of bubbling to MCPServer."""
         mock_session = _make_mock_session()
         mock_client = _make_mock_client()
         ctx = make_test_context(mock_client)
@@ -629,7 +629,7 @@ class TestResults:
             )
 
         # futuresearch_results is now text-only (no widget)
-        assert result.structuredContent is None
+        assert result.structured_content is None
         block = result.content[0]
         assert isinstance(block, TextContent)
         assert "2 rows" in block.text
@@ -664,7 +664,7 @@ class TestResults:
                 HttpResultsInput(task_id=task_id), ctx
             )
 
-        assert result.structuredContent is None
+        assert result.structured_content is None
         block = result.content[0]
         assert isinstance(block, TextContent)
         assert "1 rows" in block.text
@@ -1653,7 +1653,7 @@ class TestResultsWidgetData:
             )
 
         # futuresearch_results is now text-only (no widget)
-        assert result.structuredContent is None
+        assert result.structured_content is None
 
 
 # ---------- Session resumption / naming ----------

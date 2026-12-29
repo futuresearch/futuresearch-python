@@ -28,8 +28,7 @@ from futuresearch.generated.models.task_status_response import TaskStatusRespons
 from futuresearch.generated.types import Unset
 from futuresearch.session import create_session
 from mcp.server.auth.middleware.auth_context import get_access_token
-from mcp.server.fastmcp import Context
-from mcp.server.session import ServerSession
+from mcp.server.mcpserver import Context
 from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel, ConfigDict, PrivateAttr, computed_field
 
@@ -73,14 +72,14 @@ class SessionContext:
 
 
 # Typed Context alias — gives type checkers visibility into lifespan_context.
-FuturesearchContext = Context[ServerSession, SessionContext]
+FuturesearchContext = Context[SessionContext, Any]
 
 
 def _error_result(text: str) -> CallToolResult:
     """Build an error CallToolResult with a single text message."""
     return CallToolResult(
         content=[TextContent(type="text", text=text)],
-        isError=True,
+        is_error=True,
     )
 
 
@@ -134,11 +133,11 @@ def _extract_client_headers(ctx: FuturesearchContext) -> dict[str, str]:
     """Build X-MCP-Client-* headers from MCP client params or User-Agent."""
     headers: dict[str, str] = {}
     cp = ctx.session.client_params
-    if cp and cp.clientInfo:
-        if cp.clientInfo.name:
-            headers["X-MCP-Client-Name"] = cp.clientInfo.name
-        if cp.clientInfo.version:
-            headers["X-MCP-Client-Version"] = cp.clientInfo.version
+    if cp and cp.client_info:
+        if cp.client_info.name:
+            headers["X-MCP-Client-Name"] = cp.client_info.name
+        if cp.client_info.version:
+            headers["X-MCP-Client-Version"] = cp.client_info.version
     elif user_agent := get_user_agent():
         headers["X-MCP-Client-Name"] = user_agent
     return headers
@@ -173,8 +172,8 @@ def log_client_info(ctx: FuturesearchContext, tool_name: str) -> None:
                 ua or "-",
             )
             return
-        name = cp.clientInfo.name if cp.clientInfo else "unknown"
-        version = cp.clientInfo.version if cp.clientInfo else "unknown"
+        name = cp.client_info.name if cp.client_info else "unknown"
+        version = cp.client_info.version if cp.client_info else "unknown"
         caps = cp.capabilities
         experimental = (caps.experimental or {}) if caps else {}
         logger.info(
@@ -240,7 +239,7 @@ def client_supports_widgets(ctx: FuturesearchContext) -> bool:
         # Note: Claude.ai and Claude Desktop report the same clientInfo.name,
         # so a single whitelist entry covers both.
         _WIDGET_CAPABLE_CLIENTS = {"anthropic/claudeai"}
-        name = (cp.clientInfo.name or "").lower() if cp.clientInfo else ""
+        name = (cp.client_info.name or "").lower() if cp.client_info else ""
         return name in _WIDGET_CAPABLE_CLIENTS
     except Exception:
         logger.debug("Could not determine widget support", exc_info=True)

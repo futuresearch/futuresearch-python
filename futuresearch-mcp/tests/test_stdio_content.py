@@ -36,8 +36,8 @@ from futuresearch.generated.models.task_result_response_data_type_0_item import 
 from futuresearch.generated.models.task_status import TaskStatus
 from futuresearch.generated.models.task_status_response import TaskStatusResponse
 from futuresearch.generated.types import Response
-from mcp.server.fastmcp.server import lifespan_wrapper
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client import Client
+from mcp.server.mcpserver.server import lifespan_wrapper
 from mcp.types import TextContent
 
 import futuresearch_mcp.tools  # noqa: F401 — trigger @mcp.tool() registration
@@ -614,23 +614,23 @@ _skip_unless_integration = pytest.mark.skipif(
 
 @asynccontextmanager
 async def _stdio_mcp_client(sdk_client):
-    """MCP ClientSession in stdio mode (no HTTP state, noop lifespan).
+    """MCP client in stdio mode (no HTTP state, noop lifespan).
 
     The lifespan yields a singleton client factory wrapping ``sdk_client``.
     """
-    orig_lifespan = mcp_app._mcp_server.lifespan
+    orig_lifespan = mcp_app._lowlevel_server.lifespan
 
     @asynccontextmanager
     async def _noop_lifespan(_server):
         yield SessionContext(client_factory=lambda: sdk_client)
 
-    mcp_app._mcp_server.lifespan = lifespan_wrapper(mcp_app, _noop_lifespan)
+    mcp_app._lowlevel_server.lifespan = lifespan_wrapper(mcp_app, _noop_lifespan)
 
     try:
-        async with create_connected_server_and_client_session(mcp_app) as session:
+        async with Client(mcp_app) as session:
             yield session
     finally:
-        mcp_app._mcp_server.lifespan = orig_lifespan
+        mcp_app._lowlevel_server.lifespan = orig_lifespan
 
 
 def _extract_task_id(text: str) -> str:
@@ -682,7 +682,7 @@ class TestStdioMcpIntegration:
                 },
             )
 
-            assert not submit.isError
+            assert not submit.is_error
             _assert_mcp_result_clean(submit, tool_name="agent submit")
             assert len(submit.content) == 1
             assert isinstance(submit.content[0], TextContent)
@@ -696,7 +696,7 @@ class TestStdioMcpIntegration:
                     {"params": {"task_id": task_id}},
                 )
 
-                assert not progress.isError
+                assert not progress.is_error
                 _assert_mcp_result_clean(
                     progress, tool_name=f"agent progress (poll {poll_num})"
                 )
@@ -725,7 +725,7 @@ class TestStdioMcpIntegration:
                 },
             )
 
-            assert not results.isError
+            assert not results.is_error
             _assert_mcp_result_clean(results, tool_name="agent results")
             assert len(results.content) == 1
             assert isinstance(results.content[0], TextContent)

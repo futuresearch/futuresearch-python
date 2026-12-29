@@ -212,7 +212,9 @@ def configure_tools_for_transport(transport: Transport) -> None:
     registered separately (``register_upload_tool``) because it needs the server URL.
     """
     settings.transport = transport.value
-    mcp._mcp_server.instructions = get_instructions(is_http=transport == Transport.HTTP)
+    mcp._lowlevel_server.instructions = get_instructions(
+        is_http=transport == Transport.HTTP
+    )
 
     # The widget tools are only useful to widget-capable clients (HTTP mode).
     # Remove them in stdio mode so Claude Code never sees them.
@@ -275,8 +277,6 @@ def main():
 
         configure_http_mode(
             mcp=mcp,
-            host=input_args.host,
-            port=input_args.port,
             no_auth=input_args.no_auth,
             mcp_server_url=mcp_server_url,
         )
@@ -295,7 +295,10 @@ def main():
             logging.error("Get an API key at https://futuresearch.ai/app/api-key")
             sys.exit(1)
 
-    mcp.run(transport=transport.value)
+    if input_args.http:
+        mcp.run("streamable-http", host=input_args.host, port=input_args.port)
+    else:
+        mcp.run("stdio")
 
 
 if __name__ == "__main__":

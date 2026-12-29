@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import jwt
 import pytest
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from mcp.shared.auth import OAuthClientInformationFull
 from pydantic import AnyUrl, ValidationError
 
@@ -31,7 +31,11 @@ from futuresearch_mcp.auth import (
     SupabaseTokenVerifier,
 )
 from futuresearch_mcp.config import Settings
-from futuresearch_mcp.http_config import _configure_mcp_auth, _register_routes
+from futuresearch_mcp.http_config import (
+    _configure_mcp_auth,
+    _register_routes,
+    _transport_security,
+)
 from futuresearch_mcp.oauth_redirects import (
     is_allowed_redirect_uri,
     redirect_display_host,
@@ -168,7 +172,7 @@ async def oauth_app(fake_redis):
             BASE_URL.replace("mcp", "supabase"), redis=fake_redis
         )
         provider = FuturesearchAuthProvider(redis=fake_redis, token_verifier=verifier)
-        mcp = FastMCP("oauth-test", stateless_http=True)
+        mcp = MCPServer("oauth-test")
 
         @mcp.tool()
         def ping() -> str:
@@ -176,7 +180,9 @@ async def oauth_app(fake_redis):
 
         _configure_mcp_auth(mcp, provider, verifier)
         _register_routes(mcp, fake_redis, provider)
-        app = mcp.streamable_http_app()
+        app = mcp.streamable_http_app(
+            stateless_http=True, transport_security=_transport_security()
+        )
         # The /mcp endpoint needs mcp.session_manager.run(), which has to be
         # entered and exited in the test's own task, so tests that call /mcp
         # enter it themselves (via the stashed attribute).

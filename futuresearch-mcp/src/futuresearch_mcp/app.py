@@ -1,7 +1,8 @@
-"""FastMCP application instance, lifespans, and resource handlers."""
+"""MCPServer application instance, lifespans, and resource handlers."""
 
 import logging
 from contextlib import asynccontextmanager
+from importlib.metadata import version
 
 from futuresearch.api_utils import create_client as _create_sdk_client
 from futuresearch.generated.api.billing.get_billing_balance_billing_get import (
@@ -9,7 +10,7 @@ from futuresearch.generated.api.billing.get_billing_balance_billing_get import (
 )
 from futuresearch.generated.client import AuthenticatedClient
 from mcp.server.auth.middleware.auth_context import get_access_token
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from futuresearch_mcp.config import settings
 from futuresearch_mcp.engine_client import build_engine_client
@@ -19,7 +20,7 @@ from futuresearch_mcp.tool_helpers import SessionContext
 
 
 @asynccontextmanager
-async def stdio_lifespan(_server: FastMCP):
+async def stdio_lifespan(_server: MCPServer):
     """Initialize singleton client and validate credentials on startup (stdio mode)."""
     try:
         with _create_sdk_client() as client:
@@ -33,12 +34,12 @@ async def stdio_lifespan(_server: FastMCP):
 
 
 @asynccontextmanager
-async def http_lifespan(_server: FastMCP):
+async def http_lifespan(_server: MCPServer):
     """HTTP mode lifespan — verify Redis on startup.
 
-    NOTE: This runs per MCP *session*, not per server. Do NOT close
-    shared resources (auth_provider, Redis) here — they must survive
-    across sessions. Process exit handles cleanup.
+    NOTE: This runs once, when the server starts, and its context is shared by
+    every request. Nothing per-request belongs in it: the client factory reads
+    the caller's token at call time.
     """
     redis_client = get_redis_client()
     await redis_client.ping()  # pyright: ignore[reportGeneralTypeIssues]
@@ -60,7 +61,7 @@ async def http_lifespan(_server: FastMCP):
 
 
 @asynccontextmanager
-async def no_auth_http_lifespan(_server: FastMCP):
+async def no_auth_http_lifespan(_server: MCPServer):
     """HTTP no-auth mode: singleton client from API key, verify Redis."""
     redis_client = get_redis_client()
     await redis_client.ping()  # pyright: ignore[reportGeneralTypeIssues]
@@ -204,8 +205,9 @@ def get_instructions(is_http: bool) -> str:
     return _build_instructions_http() if is_http else _INSTRUCTIONS_STDIO
 
 
-mcp = FastMCP(
+mcp = MCPServer(
     "futuresearch_mcp",
+    version=version("futuresearch-mcp"),
     instructions=_INSTRUCTIONS_STDIO,
     lifespan=stdio_lifespan,
 )
