@@ -140,6 +140,21 @@ class TestProgressEndpoint:
         assert resp.status_code == 403
 
     @pytest.mark.asyncio
+    async def test_non_ascii_token_is_refused_not_a_500(
+        self, client: httpx.AsyncClient
+    ):
+        task_id = str(uuid4())
+        await redis_store.store_poll_token(task_id, secrets.token_urlsafe(16))
+        await redis_store.store_task_token(task_id, "api-key")
+
+        by_query = await client.get(f"/api/progress/{task_id}", params={"token": "é"})
+        by_header = await client.get(
+            f"/api/progress/{task_id}",
+            headers=[(b"Authorization", "Bearer é".encode("latin-1"))],
+        )
+        assert (by_query.status_code, by_header.status_code) == (403, 403)
+
+    @pytest.mark.asyncio
     async def test_unknown_task_returns_404(self, client: httpx.AsyncClient):
         task_id = str(uuid4())
         poll_token = secrets.token_urlsafe(16)

@@ -76,6 +76,13 @@ def _extract_bearer_or_query_token(request: Request, task_id: str) -> str:
     return provided
 
 
+def _poll_token_matches(provided: str, expected: str | None) -> bool:
+    """Constant-time comparison. On bytes: compare_digest raises on a non-ASCII str."""
+    if not expected or not provided:
+        return False
+    return secrets.compare_digest(provided.encode(), expected.encode())
+
+
 async def _validate_poll_token(task_id: str, request: Request) -> JSONResponse | None:
     """Return an error response if the poll token is missing/invalid, else None.
 
@@ -85,7 +92,7 @@ async def _validate_poll_token(task_id: str, request: Request) -> JSONResponse |
     """
     expected = await redis_store.get_poll_token(task_id)
     provided = _extract_bearer_or_query_token(request, task_id)
-    if not expected or not provided or not secrets.compare_digest(provided, expected):
+    if not _poll_token_matches(provided, expected):
         logger.warning("Invalid poll token for task %s", task_id)
         return JSONResponse(
             {"error": "Unauthorized"}, status_code=403, headers=_cors_headers()
@@ -179,7 +186,7 @@ async def _validate_poll_token_bearer_only(
     expected = await redis_store.get_poll_token(task_id)
     auth_header = request.headers.get("authorization", "")
     provided = auth_header[7:] if auth_header.lower().startswith("bearer ") else ""
-    if not expected or not provided or not secrets.compare_digest(provided, expected):
+    if not _poll_token_matches(provided, expected):
         logger.warning("Invalid poll token (bearer-only) for task %s", task_id)
         return JSONResponse(
             {"error": "Unauthorized"}, status_code=403, headers=_cors_headers()
