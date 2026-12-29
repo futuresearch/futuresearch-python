@@ -335,7 +335,7 @@ class TestGuardedFetch:
         assert len(connected) == 1
         assert connected[0].url.host == PUBLIC_IP
         assert connected[0].headers["host"] == "example.com"
-        assert connected[0].extensions["sni_hostname"] == b"example.com"
+        assert connected[0].extensions["sni_hostname"] == "example.com"
 
     async def test_public_json_array_url_works(self):
         def handler(_request):

@@ -120,6 +120,7 @@ from .use_built_in_list_response import UseBuiltInListResponse
 from .user_base import UserBase
 from .user_base_auth_method import UserBaseAuthMethod
 from .validation_error import ValidationError
+from .validation_error_context import ValidationErrorContext
 from .whoami_response import WhoamiResponse
 from .world_model import WorldModel
 
@@ -242,6 +243,7 @@ __all__ = (
     "UserBase",
     "UserBaseAuthMethod",
     "ValidationError",
+    "ValidationErrorContext",
     "WhoamiResponse",
     "WorldModel",
 )
