@@ -19,6 +19,7 @@ def _get_kwargs(
     completed_after: None | str | Unset = UNSET,
     limit: int | Unset = 5,
 ) -> dict[str, Any]:
+
     params: dict[str, Any] = {}
 
     json_completed_after: None | str | Unset

@@ -16,6 +16,7 @@ from ...types import Response
 def _get_kwargs(
     task_id: UUID,
 ) -> dict[str, Any]:
+
     _kwargs: dict[str, Any] = {
         "method": "get",
         "url": "/tasks/{task_id}/summaries/timeline".format(

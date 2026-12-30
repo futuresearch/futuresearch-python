@@ -42,7 +42,7 @@ dev = [
     "pytest>=9.0.2",
     "pytest-asyncio>=1.3.0",
     "basedpyright>=1.22.0",
-    "ruff>=0.9.9",
+    "ruff>=0.17.8",
 ]
 
 [tool.uv]
@@ -67,6 +67,7 @@ ignore = [
     "RUF012",  # Mutable class attributes should be annotated with `typing.ClassVar`
     "PLR2004", # Magic value used in comparison
     "PLR0913", # Too many arguments
+    "PLR0917", # Too many positional arguments: as PLR0913
 ]
 fixable = ["ALL"]
 unfixable = []

@@ -95,7 +95,7 @@ def _exception_class_for_status(status_code: int) -> type[FuturesearchError]:
 
 
 def _details_to_dict(
-    value: ErrorResponseDetailsType0 | None | Unset,
+    value: ErrorResponseDetailsType0 | Unset | None,
 ) -> dict[str, Any] | None:
     if value is None or isinstance(value, Unset):
         return None

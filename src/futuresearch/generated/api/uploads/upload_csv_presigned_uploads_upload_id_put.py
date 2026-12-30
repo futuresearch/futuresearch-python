@@ -15,6 +15,7 @@ from ...types import Response
 def _get_kwargs(
     upload_id: UUID,
 ) -> dict[str, Any]:
+
     _kwargs: dict[str, Any] = {
         "method": "put",
         "url": "/uploads/{upload_id}".format(

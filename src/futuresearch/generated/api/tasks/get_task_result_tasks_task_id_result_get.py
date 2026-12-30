@@ -19,6 +19,7 @@ def _get_kwargs(
     offset: int | None | Unset = UNSET,
     limit: int | None | Unset = UNSET,
 ) -> dict[str, Any]:
+
     params: dict[str, Any] = {}
 
     json_offset: int | None | Unset
